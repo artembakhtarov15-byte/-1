@@ -223,15 +223,15 @@ class MainActivity : AppCompatActivity() {
             .setAction(GoblinVpnService.ACTION_STOP)
         startService(intent)
         findViewById<Button>(R.id.connectButton).text = "Подключить"
-        statusText.text = "Disconnected"
+        statusText.text = "Отсоединён"
     }
 
     private fun refreshStatus() {
         if (XrayEngine.isRunning) {
-            statusText.text = "Connected"
+            statusText.text = "Подключено"
             findViewById<Button>(R.id.connectButton).text = "Отключить"
         } else {
-            statusText.text = "Disconnected"
+            statusText.text = "Отсоединён"
             findViewById<Button>(R.id.connectButton).text = "Подключить"
         }
     }
