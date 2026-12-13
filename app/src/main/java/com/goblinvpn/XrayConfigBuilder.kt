@@ -1,0 +1,123 @@
+package com.goblinvpn
+
+import com.google.gson.GsonBuilder
+
+object XrayConfigBuilder {
+    fun build(profile: VlessProfile): String {
+        val params = profile.params
+        val security = params["security"] ?: "none"
+        val network = params["type"] ?: "tcp"
+        val serverName = params["sni"] ?: params["host"] ?: profile.host
+        val fingerprint = params["fp"]?.takeIf { it.isNotBlank() }
+        val alpn = params["alpn"]
+            ?.split(",")
+            ?.map { it.trim() }
+            ?.filter { it.isNotBlank() }
+            ?: emptyList()
+
+        val user = linkedMapOf<String, Any>(
+            "id" to profile.uuid,
+            "encryption" to (params["encryption"] ?: "none")
+        )
+        params["flow"]?.takeIf { it.isNotBlank() }?.let { user["flow"] = it }
+
+        val outbound = linkedMapOf<String, Any>(
+            "protocol" to "vless",
+            "tag" to "proxy",
+            "settings" to linkedMapOf(
+                "vnext" to listOf(
+                    linkedMapOf(
+                        "address" to profile.host,
+                        "port" to profile.port,
+                        "users" to listOf(user)
+                    )
+                )
+            )
+        )
+
+        val streamSettings = linkedMapOf<String, Any>(
+            "network" to network,
+            "security" to security
+        )
+
+        if (security == "tls") {
+            val tlsSettings = linkedMapOf<String, Any>(
+                "serverName" to serverName,
+                "allowInsecure" to (params["allowInsecure"]?.toBooleanStrictOrNull() ?: false)
+            )
+            fingerprint?.let { tlsSettings["fingerprint"] = it }
+            if (alpn.isNotEmpty()) {
+                tlsSettings["alpn"] = alpn
+            }
+            streamSettings["tlsSettings"] = tlsSettings
+        } else if (security == "reality") {
+            val realitySettings = linkedMapOf<String, Any>("serverName" to serverName)
+            fingerprint?.let { realitySettings["fingerprint"] = it }
+            params["pbk"]?.takeIf { it.isNotBlank() }?.let { realitySettings["publicKey"] = it }
+            params["sid"]?.takeIf { it.isNotBlank() }?.let { realitySettings["shortId"] = it }
+            params["spiderX"]?.takeIf { it.isNotBlank() }?.let { realitySettings["spiderX"] = it }
+            streamSettings["realitySettings"] = realitySettings
+        }
+
+        when (network) {
+            "ws" -> {
+                val wsHeaders = linkedMapOf<String, Any>()
+                params["host"]?.takeIf { it.isNotBlank() }?.let { wsHeaders["Host"] = it }
+                streamSettings["wsSettings"] = linkedMapOf(
+                    "path" to (params["path"] ?: "/"),
+                    "headers" to wsHeaders
+                )
+            }
+            "grpc" -> {
+                streamSettings["grpcSettings"] = linkedMapOf(
+                    "serviceName" to (params["serviceName"] ?: ""),
+                    "multiMode" to (params["mode"] == "multi")
+                )
+            }
+            "xhttp" -> {
+                streamSettings["xhttpSettings"] = linkedMapOf(
+                    "path" to (params["path"] ?: "/")
+                )
+            }
+            "tcp" -> {
+                val headerType = params["headerType"] ?: "none"
+                if (headerType != "none") {
+                    streamSettings["tcpSettings"] = linkedMapOf(
+                        "header" to linkedMapOf("type" to headerType)
+                    )
+                }
+            }
+        }
+        outbound["streamSettings"] = streamSettings
+
+        val inbound = linkedMapOf<String, Any>(
+            "tag" to "socks-in",
+            "listen" to "127.0.0.1",
+            "port" to 10808,
+            "protocol" to "socks",
+            "settings" to linkedMapOf(
+                "auth" to "noauth",
+                "udp" to true
+            ),
+            "sniffing" to linkedMapOf(
+                "enabled" to true,
+                "destOverride" to listOf("http", "tls", "quic")
+            )
+        )
+
+        val config = linkedMapOf<String, Any>(
+            "log" to linkedMapOf("loglevel" to "warning"),
+            "dns" to linkedMapOf("servers" to listOf("1.1.1.1", "8.8.8.8")),
+            "inbounds" to listOf(inbound),
+            "outbounds" to listOf(outbound)
+        )
+        return GsonBuilder().setPrettyPrinting().create().toJson(config)
+    }
+
+    private fun String.toBooleanStrictOrNull(): Boolean? =
+        when (lowercase()) {
+            "true" -> true
+            "false" -> false
+            else -> null
+        }
+}

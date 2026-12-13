@@ -1,0 +1,46 @@
+package com.goblinvpn
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+
+class ProfileStore(context: Context) {
+    private val preferences = context.getSharedPreferences("goblin_profiles", Context.MODE_PRIVATE)
+
+    fun all(): List<VlessProfile> {
+        val raw = preferences.getString("profiles", "[]") ?: "[]"
+        val array = runCatching { JSONArray(raw) }.getOrElse { JSONArray() }
+        return buildList {
+            for (index in 0 until array.length()) {
+                val item = array.optJSONObject(index) ?: continue
+                VlessProfile(
+                    uuid = item.optString("uuid"),
+                    host = item.optString("host"),
+                    port = item.optInt("port"),
+                    name = item.optString("name"),
+                    rawUri = item.optString("rawUri"),
+                    params = emptyMap()
+                ).takeIf { it.uuid.isNotBlank() && it.host.isNotBlank() && it.port > 0 }
+                    ?.let(::add)
+            }
+        }
+    }
+
+    fun add(profile: VlessProfile) {
+        val profiles = all().filterNot { it.rawUri == profile.rawUri }.toMutableList()
+        profiles.add(0, profile)
+
+        val array = JSONArray()
+        profiles.forEach {
+            array.put(
+                JSONObject()
+                    .put("uuid", it.uuid)
+                    .put("host", it.host)
+                    .put("port", it.port)
+                    .put("name", it.name)
+                    .put("rawUri", it.rawUri)
+            )
+        }
+        preferences.edit().putString("profiles", array.toString()).apply()
+    }
+}
