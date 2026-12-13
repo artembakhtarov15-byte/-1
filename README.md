@@ -11,6 +11,7 @@ Android-клиент для импорта профилей VLESS/Xray.
 - запрос разрешения Android VPN;
 - запуск Xray-core и создание Android TUN-интерфейса;
 - поддержка распространённых параметров VLESS для TCP, WebSocket, gRPC и XHTTP.
+- фоновое изображение и значок Goblin VPN.
 
 ## Структура ядра
 

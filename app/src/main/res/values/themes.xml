@@ -2,6 +2,6 @@
 <resources>
     <style name="Theme.GoblinVpn" parent="Theme.Material3.Dark.NoActionBar">
         <item name="colorPrimary">#9AFF5A</item>
-        <item name="android:windowBackground">#111511</item>
+        <item name="android:windowBackground">@drawable/goblin_background</item>
     </style>
 </resources>
