@@ -63,6 +63,30 @@
         android:layout_marginTop="8dp"
         android:text="Сканировать QR" />
 
+    <Button
+        android:id="@+id/scanFileButton"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:text="QR-код из файла" />
+
+    <EditText
+        android:id="@+id/subscriptionInput"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:hint="URL подписки"
+        android:inputType="textUri"
+        android:textColor="#FFFFFF"
+        android:textColorHint="#8A958A" />
+
+    <Button
+        android:id="@+id/subscriptionButton"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:text="Импортировать подписку" />
+
     <Spinner
         android:id="@+id/profileSpinner"
         android:layout_width="match_parent"

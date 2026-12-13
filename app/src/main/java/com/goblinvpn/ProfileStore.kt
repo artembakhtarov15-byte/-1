@@ -19,7 +19,12 @@ class ProfileStore(context: Context) {
                     port = item.optInt("port"),
                     name = item.optString("name"),
                     rawUri = item.optString("rawUri"),
-                    params = emptyMap()
+                    params = item.optJSONObject("params")?.let { params ->
+                        buildMap {
+                            params.keys().forEach { key -> put(key, params.optString(key)) }
+                        }
+                    } ?: emptyMap(),
+                    protocol = item.optString("protocol").ifBlank { "vless" }
                 ).takeIf { it.uuid.isNotBlank() && it.host.isNotBlank() && it.port > 0 }
                     ?.let(::add)
             }
@@ -39,6 +44,8 @@ class ProfileStore(context: Context) {
                     .put("port", it.port)
                     .put("name", it.name)
                     .put("rawUri", it.rawUri)
+                    .put("protocol", it.protocol)
+                    .put("params", JSONObject(it.params))
             )
         }
         preferences.edit().putString("profiles", array.toString()).apply()

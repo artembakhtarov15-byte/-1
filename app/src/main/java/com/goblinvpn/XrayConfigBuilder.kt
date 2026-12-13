@@ -15,16 +15,40 @@ object XrayConfigBuilder {
             ?.filter { it.isNotBlank() }
             ?: emptyList()
 
-        val user = linkedMapOf<String, Any>(
-            "id" to profile.uuid,
-            "encryption" to (params["encryption"] ?: "none")
-        )
-        params["flow"]?.takeIf { it.isNotBlank() }?.let { user["flow"] = it }
-
-        val outbound = linkedMapOf<String, Any>(
-            "protocol" to "vless",
-            "tag" to "proxy",
-            "settings" to linkedMapOf(
+        val outbound = linkedMapOf<String, Any>("tag" to "proxy")
+        if (profile.protocol == "vmess") {
+            val user = linkedMapOf(
+                "id" to profile.uuid,
+                "alterId" to 0,
+                "security" to (params["cipher"] ?: "auto")
+            )
+            outbound["protocol"] = "vmess"
+            outbound["settings"] = linkedMapOf("vnext" to listOf(
+                linkedMapOf("address" to profile.host, "port" to profile.port, "users" to listOf(user))
+            ))
+        } else if (profile.protocol == "trojan") {
+            outbound["protocol"] = "trojan"
+            outbound["settings"] = linkedMapOf("servers" to listOf(
+                linkedMapOf("address" to profile.host, "port" to profile.port,
+                    "password" to (params["password"] ?: profile.uuid))
+            ))
+        } else if (profile.protocol == "shadowsocks") {
+            outbound["protocol"] = "shadowsocks"
+            outbound["settings"] = linkedMapOf("servers" to listOf(
+                linkedMapOf("address" to profile.host, "port" to profile.port,
+                    "method" to (params["method"] ?: "aes-256-gcm"),
+                    "password" to (params["password"] ?: profile.uuid))
+            ))
+        } else if (profile.protocol == "hysteria2") {
+            throw IllegalArgumentException("Hysteria 2 требует отдельный мобильный движок")
+        } else {
+            val user = linkedMapOf<String, Any>(
+                "id" to profile.uuid,
+                "encryption" to (params["encryption"] ?: "none")
+            )
+            params["flow"]?.takeIf { it.isNotBlank() }?.let { user["flow"] = it }
+            outbound["protocol"] = "vless"
+            outbound["settings"] = linkedMapOf(
                 "vnext" to listOf(
                     linkedMapOf(
                         "address" to profile.host,
@@ -33,7 +57,7 @@ object XrayConfigBuilder {
                     )
                 )
             )
-        )
+        }
 
         val streamSettings = linkedMapOf<String, Any>(
             "network" to network,
