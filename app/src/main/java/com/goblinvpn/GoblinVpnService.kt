@@ -4,10 +4,35 @@ import android.content.Intent
 import android.net.VpnService
 import android.os.ParcelFileDescriptor
 import android.util.Log
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 
 class GoblinVpnService : VpnService() {
     private var tunInterface: ParcelFileDescriptor? = null
     private var tunnelStarted = false
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        val manager = getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onLost(network: Network) {
+                if (tunnelStarted) {
+                    broadcastStatus(false, "Сеть сменена или недоступна")
+                    stop()
+                }
+            }
+        }
+        networkCallback = callback
+        manager.registerNetworkCallback(
+            NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build(),
+            callback
+        )
+    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
@@ -58,6 +83,7 @@ class GoblinVpnService : VpnService() {
             XrayConfigBuilder.build(profile)
         } catch (error: Exception) {
             Log.e("GoblinVpnService", "Config build failed", error)
+            CrashReporter.send(applicationContext, "vpn_config_failed", error.message ?: "Config build failed", error)
             broadcastStatus(false, error.message ?: "Профиль не поддерживается")
             stop()
             return START_NOT_STICKY
@@ -88,6 +114,12 @@ class GoblinVpnService : VpnService() {
         XrayEngine.stop()
         tunInterface?.close()
         tunInterface = null
+        networkCallback?.let {
+            runCatching {
+                (getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager).unregisterNetworkCallback(it)
+            }
+        }
+        networkCallback = null
         broadcastStatus(false, "Отсоединён")
         stopSelf()
     }

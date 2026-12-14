@@ -40,9 +40,14 @@ object XrayEngine {
             }
             val nextController = Libv2ray.newCoreController(callback)
             nextController.startLoop(configJson, tunFd)
-            if (!nextController.isRunning || !waitForSocks()) {
+            if (!nextController.isRunning) {
                 lastError = "Ядро Xray не запустилось"
                 Log.e(TAG, lastError)
+                CrashReporter.send(context, "xray_socks_failed", lastError)
+                false
+            } else if (!waitForSocks()) {
+                Log.e(TAG, lastError)
+                CrashReporter.send(context, "xray_socks_failed", lastError)
                 false
             } else {
                 controller = nextController
@@ -52,6 +57,7 @@ object XrayEngine {
             lastError = error.message?.take(200)?.ifBlank { error.javaClass.simpleName }
                 ?: error.javaClass.simpleName
             Log.e(TAG, "Xray start failed: $lastError", error)
+            CrashReporter.send(context, "xray_start_failed", lastError, error)
             false
         }
     }

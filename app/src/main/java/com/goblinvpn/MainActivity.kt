@@ -159,6 +159,12 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: android.os.Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
+        CrashReporter.install(applicationContext)
+        if (!CrashReporter.consentEnabled(this) &&
+            getSharedPreferences("goblin_privacy", MODE_PRIVATE).getBoolean("consent_asked", false).not()
+        ) {
+            showCrashConsent()
+        }
 
         profileStore = ProfileStore(this)
         profileSpinner = findViewById(R.id.profileSpinner)
@@ -300,6 +306,51 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun showCrashConsent() {
+        getSharedPreferences("goblin_privacy", MODE_PRIVATE)
+            .edit()
+            .putBoolean("consent_asked", true)
+            .apply()
+
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Отправка отчетов об ошибках")
+            .setMessage(
+                "Приложение может автоматически отправлять обезличенные отчеты об сбоях, " +
+                    "версию приложения и модель сбоя. Ключи VPN, подписки, UUID и IP-адреса очищаются.\n\n" +
+                    "Разрешить отправку?"
+            )
+            .setNegativeButton("Нет") { _, _ ->
+                CrashReporter.setConsent(this, false)
+            }
+            .setPositiveButton("Разрешить") { _, _ ->
+                CrashReporter.setConsent(this, true)
+                showCrashEndpointDialog()
+            }
+            .setCancelable(false)
+            .show()
+    }
+
+    private fun showCrashEndpointDialog() {
+        val input = EditText(this)
+        input.hint = "https://server.example/api/reports"
+        input.setText(CrashReporter.endpoint(this))
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Адрес сервера отчетов")
+            .setMessage("Укажите HTTPS endpoint сервера-приемника")
+            .setView(input)
+            .setNegativeButton("Позже", null)
+            .setPositiveButton("Сохранить") { _, _ ->
+                val endpoint = input.text.toString().trim()
+                if (endpoint.startsWith("https://", ignoreCase = true)) {
+                    CrashReporter.setEndpoint(this, endpoint)
+                    Toast.makeText(this, "Endpoint отчетов сохранен", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(this, "Нужен HTTPS адрес", Toast.LENGTH_LONG).show()
+                }
+            }
+            .show()
+    }
+
     private fun showSettings() {
         val prefs = getSharedPreferences("goblin_app", MODE_PRIVATE)
         val lastCheck = prefs.getString("last_update_check", "Ещё не проверялось")
@@ -336,7 +387,9 @@ class MainActivity : AppCompatActivity() {
             "Автообновление подписки",
             "Настроить обход приложений",
             "Показать историю QR",
-            "Уведомления об обновлениях"
+            "Уведомления об обновлениях",
+            "Отправлять отчеты об ошибках",
+            "Отправить диагностику сейчас"
         )
         val checked = booleanArrayOf(
             prefs.getBoolean("auto_connect", false),
@@ -344,7 +397,9 @@ class MainActivity : AppCompatActivity() {
             prefs.getBoolean("subscription_auto_refresh", false),
             false,
             false,
-            prefs.getBoolean("update_notifications", false)
+            prefs.getBoolean("update_notifications", false),
+            CrashReporter.consentEnabled(this),
+            false
         )
 
         MaterialAlertDialogBuilder(this)
@@ -392,6 +447,33 @@ class MainActivity : AppCompatActivity() {
                     }
                 } else {
                     disableUpdateNotifications()
+                }
+                if (checked[6]) {
+                    CrashReporter.setConsent(this, true)
+                    if (CrashReporter.endpoint(this).isBlank()) {
+                        showCrashEndpointDialog()
+                    }
+                } else {
+                    CrashReporter.setConsent(this, false)
+                }
+                if (checked[7]) {
+                    if (CrashReporter.consentEnabled(this) &&
+                        CrashReporter.endpoint(this).isNotBlank()
+                    ) {
+                        CrashReporter.send(
+                            this,
+                            "manual_diagnostic",
+                            "User requested diagnostic report",
+                            null
+                        )
+                        Toast.makeText(this, "Диагностика отправлена", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(
+                            this,
+                            "Нужны согласие и HTTPS endpoint приемника отчетов",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
                 }
             }
             .show()

@@ -20,6 +20,8 @@ data class VlessProfile(
             return when {
                 trimmed.startsWith("vless://", ignoreCase = true) -> parseVless(trimmed)
                 trimmed.startsWith("trojan://", ignoreCase = true) -> parseStandard(trimmed, "trojan")
+                trimmed.startsWith("hysteria2://", ignoreCase = true) ||
+                    trimmed.startsWith("hy2://", ignoreCase = true) -> parseStandard(trimmed, "hysteria2")
                 trimmed.startsWith("vmess://", ignoreCase = true) -> parseVmess(trimmed)
                 trimmed.startsWith("ss://", ignoreCase = true) -> parseShadowsocks(trimmed)
                 else -> null

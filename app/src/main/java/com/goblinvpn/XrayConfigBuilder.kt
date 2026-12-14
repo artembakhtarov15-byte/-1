@@ -40,7 +40,18 @@ object XrayConfigBuilder {
                     "password" to (params["password"] ?: profile.uuid))
             ))
         } else if (profile.protocol == "hysteria2") {
-            throw IllegalArgumentException("Hysteria 2 требует отдельный мобильный движок")
+            outbound["protocol"] = "hysteria2"
+            outbound["settings"] = linkedMapOf(
+                "servers" to listOf(
+                    linkedMapOf(
+                        "address" to profile.host,
+                        "port" to profile.port,
+                        "password" to (params["password"] ?: profile.uuid),
+                        "sni" to (params["sni"] ?: profile.host),
+                        "insecure" to (params["insecure"]?.toBooleanStrictOrNull() ?: false)
+                    )
+                )
+            )
         } else {
             val user = linkedMapOf<String, Any>(
                 "id" to profile.uuid,
