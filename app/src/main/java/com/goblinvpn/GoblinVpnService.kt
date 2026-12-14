@@ -22,8 +22,7 @@ class GoblinVpnService : VpnService() {
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onLost(network: Network) {
                 if (tunnelStarted) {
-                    broadcastStatus(false, "Сеть сменена или недоступна")
-                    stop()
+                    stop(unregisterNetworkCallback = false, status = "Переподключение")
                 }
             }
             override fun onAvailable(network: Network) {
@@ -122,7 +121,10 @@ class GoblinVpnService : VpnService() {
         return START_NOT_STICKY
     }
 
-    private fun stop() {
+    private fun stop(
+        unregisterNetworkCallback: Boolean = true,
+        status: String = "Отсоединён"
+    ) {
         if (::sessionHistory.isInitialized && tunnelStarted) {
             sessionHistory.stop("Отсоединено")
         }
@@ -133,14 +135,16 @@ class GoblinVpnService : VpnService() {
         XrayEngine.stop()
         tunInterface?.close()
         tunInterface = null
-        networkCallback?.let {
-            runCatching {
-                (getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager).unregisterNetworkCallback(it)
+        if (unregisterNetworkCallback) {
+            networkCallback?.let {
+                runCatching {
+                    (getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager).unregisterNetworkCallback(it)
+                }
             }
+            networkCallback = null
         }
-        networkCallback = null
-        broadcastStatus(false, "Отсоединён")
-        stopSelf()
+        broadcastStatus(false, status)
+        if (unregisterNetworkCallback) stopSelf()
     }
 
     private fun broadcastStatus(connected: Boolean, message: String) {

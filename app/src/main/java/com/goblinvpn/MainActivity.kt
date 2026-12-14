@@ -59,7 +59,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var profileStore: ProfileStore
     private lateinit var profileSpinner: Spinner
     private lateinit var statusText: TextView
-    private lateinit var vlessInput: EditText
     private val ioExecutor = Executors.newSingleThreadExecutor()
     private val httpClient = OkHttpClient()
     private val trafficHistory by lazy { TrafficHistory(applicationContext) }
@@ -156,7 +155,6 @@ class MainActivity : AppCompatActivity() {
     private val qrScanner = registerForActivityResult(ScanContract()) { result ->
         val value = result.contents
         if (!value.isNullOrBlank()) {
-            vlessInput.setText(value)
             importProfile(value)
         }
     }
@@ -181,7 +179,6 @@ class MainActivity : AppCompatActivity() {
             if (result?.text.isNullOrBlank()) {
                 Toast.makeText(this, "QR-код не найден на изображении", Toast.LENGTH_LONG).show()
             } else {
-                vlessInput.setText(result.text)
                 importProfile(result.text)
             }
         } catch (_: Exception) {
@@ -202,25 +199,10 @@ class MainActivity : AppCompatActivity() {
         profileStore = ProfileStore(this)
         profileSpinner = findViewById(R.id.profileSpinner)
         statusText = findViewById(R.id.statusText)
-        vlessInput = findViewById(R.id.vlessInput)
 
-        findViewById<Button>(R.id.importButton).setOnClickListener {
-            importProfile(vlessInput.text.toString())
-        }
-        findViewById<Button>(R.id.scanButton).setOnClickListener {
-            qrScanner.launch(
-                ScanOptions()
-                    .setPrompt("Наведите камеру на QR-код VLESS")
-                    .setBeepEnabled(true)
-                    .setOrientationLocked(true)
-            )
-        }
-        findViewById<Button>(R.id.scanFileButton).setOnClickListener {
-            qrFilePicker.launch(arrayOf("image/*"))
-        }
-        findViewById<Button>(R.id.subscriptionButton).setOnClickListener {
-            importSubscription(findViewById<EditText>(R.id.subscriptionInput).text.toString())
-        }
+        findViewById<Button>(R.id.profileManagerButton).setOnClickListener { showProfileManager() }
+        findViewById<Button>(R.id.subscriptionManagerButton).setOnClickListener { showSubscriptionManager() }
+        findViewById<Button>(R.id.importLinkButton).setOnClickListener { showImportLinkDialog() }
         findViewById<Button>(R.id.connectButton).setOnClickListener {
             if (XrayEngine.isRunning) {
                 stopVpn()
@@ -240,10 +222,6 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.deleteProfileButton).setOnClickListener {
             deleteSelectedProfile()
         }
-        findViewById<Button>(R.id.refreshSubscriptionButton).setOnClickListener {
-            refreshSavedSubscription()
-        }
-
         refreshProfiles()
         refreshStatus()
         uiHandler.postDelayed(trafficTask, 3000)
@@ -284,7 +262,6 @@ class MainActivity : AppCompatActivity() {
 
         profileStore.add(profile)
         profileStore.recordQr(value)
-        vlessInput.text.clear()
         refreshProfiles()
         Toast.makeText(this, "Профиль добавлен: ${profile.name}", Toast.LENGTH_SHORT).show()
     }
@@ -323,13 +300,12 @@ class MainActivity : AppCompatActivity() {
                     .filter { it.isNotEmpty() }
                     .mapNotNull { VlessProfile.parse(it) }
 
-                links.forEach(profileStore::add)
+                profileStore.replaceSubscription(trimmed, links)
                 runOnUiThread {
                     refreshProfiles()
                     if (links.isEmpty()) {
                         Toast.makeText(this, "В подписке не найдено поддерживаемых профилей", Toast.LENGTH_LONG).show()
                     } else {
-                        findViewById<EditText>(R.id.subscriptionInput).text.clear()
                         Toast.makeText(this, "Импортировано профилей: ${links.size}", Toast.LENGTH_LONG).show()
                     }
                 }
@@ -410,6 +386,70 @@ class MainActivity : AppCompatActivity() {
             }
             .setPositiveButton("Проверить и обновить") { _, _ ->
                 checkAndDownloadUpdate()
+            }
+            .show()
+    }
+
+    private fun showProfileManager() {
+        val profiles = profileStore.all()
+        val actions = mutableListOf("Добавить ссылку", "Сканировать QR камерой", "Выбрать QR из файла")
+        if (profiles.isNotEmpty()) {
+            actions.add("Удалить выбранный профиль")
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Профили")
+            .setItems(actions.toTypedArray()) { _, index ->
+                when (actions[index]) {
+                    "Добавить ссылку" -> showImportLinkDialog()
+                    "Сканировать QR камерой" -> launchQrScanner()
+                    "Выбрать QR из файла" -> qrFilePicker.launch(arrayOf("image/*"))
+                    "Удалить выбранный профиль" -> deleteSelectedProfile()
+                }
+            }
+            .setNegativeButton("Закрыть", null)
+            .show()
+    }
+
+    private fun showImportLinkDialog() {
+        val input = EditText(this)
+        input.hint = "VLESS, VMess, Trojan, SS или Hysteria2 ссылка"
+        input.inputType =
+            android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Импорт профиля")
+            .setView(input)
+            .setNegativeButton("Отмена", null)
+            .setNeutralButton("Камера") { _, _ -> launchQrScanner() }
+            .setPositiveButton("Импортировать") { _, _ ->
+                importProfile(input.text.toString())
+            }
+            .show()
+    }
+
+    private fun launchQrScanner() {
+        qrScanner.launch(
+            ScanOptions()
+                .setPrompt("Наведите камеру на QR-код профиля")
+                .setBeepEnabled(true)
+                .setOrientationLocked(true)
+        )
+    }
+
+    private fun showSubscriptionManager() {
+        val prefs = getSharedPreferences("goblin_app", MODE_PRIVATE)
+        val savedUrl = prefs.getString("subscription_url", "").orEmpty()
+        val input = EditText(this)
+        input.hint = "https://example.com/subscription"
+        input.inputType =
+            android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
+        input.setText(savedUrl)
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Подписка")
+            .setView(input)
+            .setNegativeButton("Закрыть", null)
+            .setNeutralButton("Обновить сейчас") { _, _ -> refreshSavedSubscription() }
+            .setPositiveButton("Импортировать") { _, _ ->
+                importSubscription(input.text.toString())
             }
             .show()
     }
@@ -515,7 +555,7 @@ class MainActivity : AppCompatActivity() {
                     1 -> openGitHubSupport()
                     2 -> sendManualDiagnostic()
                     3 -> showCrashEndpointDialog()
-                    4 -> exportBackup.launch("goblin-vpn-backup.json")
+                    4 -> showBackupExportWarning()
                     5 -> importBackup.launch(arrayOf("application/json"))
                     6 -> showSessionHistory()
                     7 -> runLeakDiagnostics()
@@ -526,6 +566,20 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             .setNegativeButton("Закрыть", null)
+            .show()
+    }
+
+    private fun showBackupExportWarning() {
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Экспорт резервной копии")
+            .setMessage(
+                "Файл содержит исходные ссылки профилей и ключи доступа. " +
+                    "Храните резервную копию в защищённом месте и не отправляйте её третьим лицам."
+            )
+            .setNegativeButton("Отмена", null)
+            .setPositiveButton("Экспортировать") { _, _ ->
+                exportBackup.launch("goblin-vpn-backup.json")
+            }
             .show()
     }
 
@@ -693,7 +747,6 @@ class MainActivity : AppCompatActivity() {
         MaterialAlertDialogBuilder(this)
             .setTitle("История QR")
             .setItems(labels) { _, index ->
-                findViewById<EditText>(R.id.vlessInput).setText(history[index])
                 importProfile(history[index])
             }
             .setNegativeButton("Закрыть", null)
@@ -1014,7 +1067,6 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "Сначала импортируйте подписку по URL", Toast.LENGTH_LONG).show()
             return
         }
-        findViewById<EditText>(R.id.subscriptionInput).setText(url)
         importSubscription(url)
     }
 

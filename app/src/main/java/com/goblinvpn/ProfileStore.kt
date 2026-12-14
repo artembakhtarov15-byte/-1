@@ -7,6 +7,8 @@ import org.json.JSONObject
 class ProfileStore(context: Context) {
     private val preferences = context.getSharedPreferences("goblin_profiles", Context.MODE_PRIVATE)
     private val qrPreferences = context.getSharedPreferences("goblin_qr_history", Context.MODE_PRIVATE)
+    private val subscriptionPreferences =
+        context.getSharedPreferences("goblin_subscriptions", Context.MODE_PRIVATE)
 
     fun all(): List<VlessProfile> {
         val raw = preferences.getString("profiles", "[]") ?: "[]"
@@ -69,6 +71,39 @@ class ProfileStore(context: Context) {
         }
         preferences.edit().putString("profiles", array.toString()).apply()
     }
+
+    fun replaceSubscription(url: String, profiles: List<VlessProfile>) {
+        val previousUris = subscriptionPreferences.getStringSet(url, emptySet()).orEmpty()
+        val nextProfiles = all().filterNot { it.rawUri in previousUris }.toMutableList()
+
+        profiles.forEach { profile ->
+            nextProfiles.removeAll { it.rawUri == profile.rawUri }
+            nextProfiles.add(0, profile)
+        }
+
+        val array = JSONArray()
+        nextProfiles.forEach {
+            array.put(
+                JSONObject()
+                    .put("uuid", it.uuid)
+                    .put("host", it.host)
+                    .put("port", it.port)
+                    .put("name", it.name)
+                    .put("rawUri", it.rawUri)
+                    .put("protocol", it.protocol)
+                    .put("params", JSONObject(it.params))
+            )
+        }
+        preferences.edit().putString("profiles", array.toString()).apply()
+        subscriptionPreferences.edit()
+            .putStringSet(url, profiles.mapTo(mutableSetOf()) { it.rawUri })
+            .putLong("updated_${url.hashCode()}", System.currentTimeMillis())
+            .putString("last_url", url)
+            .apply()
+    }
+
+    fun subscriptionUris(url: String): Set<String> =
+        subscriptionPreferences.getStringSet(url, emptySet()).orEmpty()
 
     fun recordQr(value: String) {
         val history = qrHistory().toMutableList()
