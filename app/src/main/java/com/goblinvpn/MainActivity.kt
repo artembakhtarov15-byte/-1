@@ -92,7 +92,6 @@ class MainActivity : AppCompatActivity() {
             if (connected) {
                 statusText.text = "Подключено"
                 findViewById<Button>(R.id.connectButton).text = "Отключить"
-                uiHandler.postDelayed({ checkVpnPing() }, 1200)
             } else {
                 statusText.text = message?.takeIf { it != "Отсоединён" } ?: "Отсоединён"
                 findViewById<Button>(R.id.connectButton).text = "Подключить"
@@ -580,43 +579,34 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun checkVpnPing() {
+        val profile = selectedProfile()
+        if (profile == null) {
+            findViewById<TextView>(R.id.pingText).text = "Пинг: сначала выберите сервер"
+            Toast.makeText(this, "Сначала импортируйте профиль", Toast.LENGTH_SHORT).show()
+            return
+        }
+
         val pingText = findViewById<TextView>(R.id.pingText)
         val pingButton = findViewById<Button>(R.id.pingButton)
-        pingText.text = "Проверка реального интернета..."
+        pingText.text = "Пинг: проверка..."
         pingButton.isEnabled = false
 
         ioExecutor.execute {
             val started = System.nanoTime()
             val result = runCatching {
-                val response = httpClient.newBuilder()
-                    .callTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
-                    .connectTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
-                    .readTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
-                    .build()
-                    .newCall(
-                        Request.Builder()
-                            .url("https://www.cloudflare.com/cdn-cgi/trace")
-                            .header("Cache-Control", "no-cache")
-                            .build()
-                    )
-                    .execute()
-                if (!response.isSuccessful) throw IllegalStateException("HTTP ${response.code}")
-                val body = response.body.string()
-                val latency = ((System.nanoTime() - started) / 1_000_000).coerceAtLeast(1)
-                latency to body
+                Socket().use { socket ->
+                    socket.connect(InetSocketAddress(profile.host, profile.port), 5000)
+                    ((System.nanoTime() - started) / 1_000_000).coerceAtLeast(1)
+                }
             }
             runOnUiThread {
                 pingButton.isEnabled = true
                 result.fold(
-                    onSuccess = { (milliseconds, body) ->
-                        val ip = body.lineSequence()
-                            .firstOrNull { it.startsWith("ip=") }
-                            ?.substringAfter("ip=")
-                        pingText.text = "VPN работает: $milliseconds мс${if (ip.isNullOrBlank()) "" else " · IP $ip"}"
+                    onSuccess = { milliseconds ->
+                        pingText.text = "Пинг: ${milliseconds} мс · ${profile.name}"
                     },
                     onFailure = {
-                        pingText.text = "VPN не даёт интернет · проверьте профиль"
-                        statusText.text = "Нет интернет-доступа"
+                        pingText.text = "Пинг: недоступен · ${profile.host}:${profile.port}"
                     }
                 )
             }

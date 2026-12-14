@@ -7,7 +7,6 @@ import android.util.Log
 
 class GoblinVpnService : VpnService() {
     private var tunInterface: ParcelFileDescriptor? = null
-    private var tunnelStarted = false
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
@@ -62,26 +61,16 @@ class GoblinVpnService : VpnService() {
             stop()
             return START_NOT_STICKY
         }
-        if (!XrayEngine.start(applicationContext, config, 0)) {
+        if (!XrayEngine.start(applicationContext, config, fd)) {
             broadcastStatus(false, XrayEngine.lastError)
             stop()
         } else {
-            if (Tun2SocksManager.start(applicationContext, fd, 10808)) {
-                tunnelStarted = true
-                broadcastStatus(true, "Подключено")
-            } else {
-                broadcastStatus(false, "TUN-туннель не запустился")
-                stop()
-            }
+            broadcastStatus(true, "Подключено")
         }
         return START_NOT_STICKY
     }
 
     private fun stop() {
-        if (tunnelStarted) {
-            Tun2SocksManager.stop()
-            tunnelStarted = false
-        }
         XrayEngine.stop()
         tunInterface?.close()
         tunInterface = null

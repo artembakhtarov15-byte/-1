@@ -133,17 +133,7 @@ object XrayConfigBuilder {
             "log" to linkedMapOf("loglevel" to "warning"),
             "dns" to linkedMapOf("servers" to listOf("1.1.1.1", "8.8.8.8")),
             "inbounds" to listOf(inbound),
-            "outbounds" to listOf(
-                outbound,
-                linkedMapOf("protocol" to "freedom", "tag" to "direct")
-            ),
-            "routing" to linkedMapOf(
-                "domainStrategy" to "IPIfNonMatch",
-                "rules" to listOf(
-                    linkedMapOf("type" to "field", "ip" to listOf("10.0.0.0/8", "127.0.0.0/8", "192.168.0.0/16", "172.16.0.0/12"), "outboundTag" to "direct"),
-                    linkedMapOf("type" to "field", "network" to "tcp,udp", "outboundTag" to "proxy")
-                )
-            )
+            "outbounds" to listOf(outbound)
         )
         return GsonBuilder().setPrettyPrinting().create().toJson(config)
     }
