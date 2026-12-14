@@ -41,9 +41,6 @@ import java.util.Date
 import java.util.Locale
 import java.net.InetSocketAddress
 import java.net.Socket
-import android.widget.AdapterView
-import android.os.Handler
-import android.os.Looper
 
 class MainActivity : AppCompatActivity() {
     private lateinit var profileStore: ProfileStore
@@ -52,17 +49,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var vlessInput: EditText
     private val ioExecutor = Executors.newSingleThreadExecutor()
     private val httpClient = OkHttpClient()
-    private val uiHandler = Handler(Looper.getMainLooper())
-    private val trafficTask = object : Runnable {
-        override fun run() {
-            if (XrayEngine.isRunning) {
-                val stats = XrayEngine.trafficStats()
-                findViewById<TextView>(R.id.trafficText).text =
-                    if (stats.isBlank()) "Трафик: обновляется..." else "Трафик: $stats"
-            }
-            uiHandler.postDelayed(this, 3000)
-        }
-    }
     private var downloadId: Long = -1
     private val downloadReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -178,16 +164,9 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.pingButton).setOnClickListener {
             checkVpnPing()
         }
-        findViewById<Button>(R.id.deleteProfileButton).setOnClickListener {
-            deleteSelectedProfile()
-        }
-        findViewById<Button>(R.id.refreshSubscriptionButton).setOnClickListener {
-            refreshSavedSubscription()
-        }
 
         refreshProfiles()
         refreshStatus()
-        uiHandler.postDelayed(trafficTask, 3000)
         val filter = IntentFilter(GoblinVpnService.ACTION_STATUS)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerReceiver(vpnStatusReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
@@ -203,7 +182,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
-        uiHandler.removeCallbacks(trafficTask)
         runCatching { unregisterReceiver(vpnStatusReceiver) }
         runCatching { unregisterReceiver(downloadReceiver) }
         ioExecutor.shutdown()
@@ -231,10 +209,6 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "Введите URL подписки", Toast.LENGTH_LONG).show()
             return
         }
-        getSharedPreferences("goblin_app", MODE_PRIVATE)
-            .edit()
-            .putString("subscription_url", trimmed)
-            .apply()
 
         ioExecutor.execute {
             try {
@@ -435,55 +409,6 @@ class MainActivity : AppCompatActivity() {
             profiles.map { "${it.name} · ${it.host}:${it.port}" }
         }
         profileSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, names)
-        val selectedUri = getSharedPreferences("goblin_app", MODE_PRIVATE)
-            .getString("selected_profile_uri", "")
-        val index = profiles.indexOfFirst { it.rawUri == selectedUri }
-        if (index >= 0) profileSpinner.setSelection(index)
-        profileSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(parent: AdapterView<*>?, view: android.view.View?, position: Int, id: Long) {
-                if (position in profiles.indices) {
-                    getSharedPreferences("goblin_app", MODE_PRIVATE)
-                        .edit()
-                        .putString("selected_profile_uri", profiles[position].rawUri)
-                        .apply()
-                }
-            }
-            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
-        }
-    }
-
-    private fun deleteSelectedProfile() {
-        val profile = selectedProfile()
-        if (profile == null) {
-            Toast.makeText(this, "Нет профиля для удаления", Toast.LENGTH_SHORT).show()
-            return
-        }
-        MaterialAlertDialogBuilder(this)
-            .setTitle("Удалить профиль?")
-            .setMessage(profile.name)
-            .setNegativeButton("Отмена", null)
-            .setPositiveButton("Удалить") { _, _ ->
-                profileStore.remove(profile)
-                refreshProfiles()
-                getSharedPreferences("goblin_app", MODE_PRIVATE)
-                    .edit()
-                    .remove("selected_profile_uri")
-                    .apply()
-                Toast.makeText(this, "Профиль удалён", Toast.LENGTH_SHORT).show()
-            }
-            .show()
-    }
-
-    private fun refreshSavedSubscription() {
-        val url = getSharedPreferences("goblin_app", MODE_PRIVATE)
-            .getString("subscription_url", "")
-            .orEmpty()
-        if (url.isBlank()) {
-            Toast.makeText(this, "Сначала импортируйте подписку по URL", Toast.LENGTH_LONG).show()
-            return
-        }
-        findViewById<EditText>(R.id.subscriptionInput).setText(url)
-        importSubscription(url)
     }
 
     private fun selectedProfile(): VlessProfile? {

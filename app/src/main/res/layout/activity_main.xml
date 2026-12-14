@@ -120,30 +120,13 @@
                     android:textStyle="bold" />
             </FrameLayout>
 
-            <LinearLayout
+            <Spinner
+                android:id="@+id/profileSpinner"
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:orientation="horizontal">
-
-                <Spinner
-                    android:id="@+id/profileSpinner"
-                    android:layout_width="0dp"
-                    android:layout_height="52dp"
-                    android:layout_weight="1"
-                    android:background="@drawable/input_card"
-                    android:paddingStart="12dp"
-                    android:paddingEnd="12dp" />
-
-                <Button
-                    android:id="@+id/deleteProfileButton"
-                    android:layout_width="52dp"
-                    android:layout_height="52dp"
-                    android:layout_marginStart="8dp"
-                    android:background="@drawable/secondary_card"
-                    android:text="×"
-                    android:textColor="#FFFFFF"
-                    android:textSize="22sp" />
-            </LinearLayout>
+                android:layout_height="52dp"
+                android:background="@drawable/input_card"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp" />
 
             <LinearLayout
                 android:layout_width="match_parent"
@@ -220,26 +203,6 @@
                 android:text="Импортировать подписку"
                 android:textAllCaps="false"
                 android:textColor="#FFFFFF" />
-
-            <Button
-                android:id="@+id/refreshSubscriptionButton"
-                android:layout_width="match_parent"
-                android:layout_height="48dp"
-                android:layout_marginTop="8dp"
-                android:background="@drawable/secondary_card"
-                android:text="Обновить сохранённую подписку"
-                android:textAllCaps="false"
-                android:textColor="#FFFFFF" />
-
-            <TextView
-                android:id="@+id/trafficText"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:gravity="center"
-                android:text="Трафик: —"
-                android:textColor="#D1D9D1"
-                android:textSize="12sp" />
 
             <TextView
                 android:layout_width="match_parent"
