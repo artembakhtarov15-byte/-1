@@ -50,4 +50,22 @@ class ProfileStore(context: Context) {
         }
         preferences.edit().putString("profiles", array.toString()).apply()
     }
+
+    fun remove(profile: VlessProfile) {
+        val profiles = all().filterNot { it.rawUri == profile.rawUri }
+        val array = JSONArray()
+        profiles.forEach {
+            array.put(
+                JSONObject()
+                    .put("uuid", it.uuid)
+                    .put("host", it.host)
+                    .put("port", it.port)
+                    .put("name", it.name)
+                    .put("rawUri", it.rawUri)
+                    .put("protocol", it.protocol)
+                    .put("params", JSONObject(it.params))
+            )
+        }
+        preferences.edit().putString("profiles", array.toString()).apply()
+    }
 }

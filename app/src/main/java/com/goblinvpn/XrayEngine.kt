@@ -60,8 +60,10 @@ object XrayEngine {
         if (existing?.isRunning == true) {
             runCatching { existing.stopLoop() }
         }
-
     }
+
+    fun trafficStats(): String =
+        runCatching { controller?.queryAllOutboundTrafficStats() ?: "" }.getOrDefault("")
 
     fun version(): String =
         runCatching { Libv2ray.checkVersionX() }.getOrDefault("Unknown")
