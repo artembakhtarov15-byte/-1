@@ -50,6 +50,7 @@ import androidx.work.NetworkType
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import java.util.concurrent.TimeUnit
+import android.Manifest
 
 class MainActivity : AppCompatActivity() {
     private lateinit var profileStore: ProfileStore
@@ -84,6 +85,15 @@ class MainActivity : AppCompatActivity() {
     }
     private val downloadManager: DownloadManager by lazy {
         getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+    }
+    private val notificationPermission = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            enableUpdateNotifications()
+        } else {
+            Toast.makeText(this, "Разрешение на уведомления отклонено", Toast.LENGTH_LONG).show()
+        }
     }
     private val vpnStatusReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -325,14 +335,16 @@ class MainActivity : AppCompatActivity() {
             "Блокировать IPv6",
             "Автообновление подписки",
             "Настроить обход приложений",
-            "Показать историю QR"
+            "Показать историю QR",
+            "Уведомления об обновлениях"
         )
         val checked = booleanArrayOf(
             prefs.getBoolean("auto_connect", false),
             prefs.getBoolean("block_ipv6", true),
             prefs.getBoolean("subscription_auto_refresh", false),
             false,
-            false
+            false,
+            prefs.getBoolean("update_notifications", false)
         )
 
         MaterialAlertDialogBuilder(this)
@@ -370,6 +382,17 @@ class MainActivity : AppCompatActivity() {
                 Toast.makeText(this, "Настройки VPN сохранены", Toast.LENGTH_SHORT).show()
                 if (checked[3]) showExcludedAppsDialog()
                 if (checked[4]) showQrHistory()
+                if (checked[5]) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                    ) {
+                        notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    } else {
+                        enableUpdateNotifications()
+                    }
+                } else {
+                    disableUpdateNotifications()
+                }
             }
             .show()
     }
@@ -417,6 +440,36 @@ class MainActivity : AppCompatActivity() {
                 Toast.makeText(this, "Приложения сохранены", Toast.LENGTH_SHORT).show()
             }
             .show()
+    }
+
+    private fun enableUpdateNotifications() {
+        getSharedPreferences("goblin_app", MODE_PRIVATE)
+            .edit()
+            .putBoolean("update_notifications", true)
+            .apply()
+
+        val request = PeriodicWorkRequestBuilder<UpdateCheckWorker>(12, TimeUnit.HOURS)
+            .setConstraints(
+                Constraints.Builder()
+                    .setRequiredNetworkType(NetworkType.CONNECTED)
+                    .build()
+            )
+            .build()
+        WorkManager.getInstance(this).enqueueUniquePeriodicWork(
+            "update_check",
+            ExistingPeriodicWorkPolicy.UPDATE,
+            request
+        )
+        Toast.makeText(this, "Уведомления об обновлениях включены", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun disableUpdateNotifications() {
+        getSharedPreferences("goblin_app", MODE_PRIVATE)
+            .edit()
+            .putBoolean("update_notifications", false)
+            .apply()
+        WorkManager.getInstance(this).cancelUniqueWork("update_check")
+        Toast.makeText(this, "Уведомления об обновлениях выключены", Toast.LENGTH_SHORT).show()
     }
 
     private fun showDnsSettings() {
