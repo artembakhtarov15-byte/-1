@@ -6,7 +6,6 @@ import org.json.JSONObject
 
 class ProfileStore(context: Context) {
     private val preferences = context.getSharedPreferences("goblin_profiles", Context.MODE_PRIVATE)
-    private val qrPreferences = context.getSharedPreferences("goblin_qr_history", Context.MODE_PRIVATE)
 
     fun all(): List<VlessProfile> {
         val raw = preferences.getString("profiles", "[]") ?: "[]"
@@ -68,25 +67,5 @@ class ProfileStore(context: Context) {
             )
         }
         preferences.edit().putString("profiles", array.toString()).apply()
-    }
-
-    fun recordQr(value: String) {
-        val history = qrHistory().toMutableList()
-        history.removeAll { it == value }
-        history.add(0, value)
-        qrPreferences.edit()
-            .putString("history", JSONArray(history).toString())
-            .apply()
-    }
-
-    fun qrHistory(): List<String> {
-        val raw = qrPreferences.getString("history", "[]") ?: "[]"
-        val array = runCatching { JSONArray(raw) }.getOrElse { JSONArray() }
-        return buildList {
-            for (index in 0 until array.length()) {
-                val value = array.optString(index)
-                if (value.isNotBlank()) add(value)
-            }
-        }.take(20)
     }
 }
