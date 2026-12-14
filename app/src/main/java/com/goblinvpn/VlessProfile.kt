@@ -20,8 +20,6 @@ data class VlessProfile(
             return when {
                 trimmed.startsWith("vless://", ignoreCase = true) -> parseVless(trimmed)
                 trimmed.startsWith("trojan://", ignoreCase = true) -> parseStandard(trimmed, "trojan")
-                trimmed.startsWith("hysteria2://", ignoreCase = true) ||
-                    trimmed.startsWith("hy2://", ignoreCase = true) -> parseStandard(trimmed, "hysteria2")
                 trimmed.startsWith("vmess://", ignoreCase = true) -> parseVmess(trimmed)
                 trimmed.startsWith("ss://", ignoreCase = true) -> parseShadowsocks(trimmed)
                 else -> null
@@ -63,7 +61,7 @@ data class VlessProfile(
             val name = json.optString("ps").takeIf { it.isNotBlank() } ?: "$host:$port"
             val params = mutableMapOf(
                 "security" to json.optString("tls").ifBlank { "none" },
-                "network" to json.optString("net").ifBlank { "tcp" },
+                "type" to json.optString("net").ifBlank { "tcp" },
                 "path" to json.optString("path").ifBlank { "/" },
                 "host" to json.optString("host").ifBlank { host },
                 "sni" to json.optString("sni").ifBlank { json.optString("host").ifBlank { host } },
