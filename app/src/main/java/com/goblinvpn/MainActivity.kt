@@ -1,0 +1,785 @@
+package com.goblinvpn
+
+import android.app.Activity
+import android.content.Intent
+import android.net.VpnService
+import android.os.Bundle
+import android.graphics.BitmapFactory
+import android.widget.ArrayAdapter
+import android.widget.Button
+import android.widget.EditText
+import android.widget.Spinner
+import android.widget.TextView
+import android.widget.Toast
+import androidx.appcompat.app.AppCompatActivity
+import androidx.activity.result.contract.ActivityResultContracts
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
+import com.google.zxing.BinaryBitmap
+import com.google.zxing.RGBLuminanceSource
+import com.google.zxing.common.HybridBinarizer
+import com.google.zxing.MultiFormatReader
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.net.URLDecoder
+import java.util.concurrent.Executors
+import android.util.Base64
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.IntentFilter
+import android.os.Build
+import android.app.DownloadManager
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Environment
+import androidx.core.content.FileProvider
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.google.gson.JsonParser
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.net.InetSocketAddress
+import java.net.Socket
+import android.widget.AdapterView
+import android.os.Handler
+import android.os.Looper
+import androidx.work.Constraints
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import java.util.concurrent.TimeUnit
+import android.Manifest
+
+class MainActivity : AppCompatActivity() {
+    private lateinit var profileStore: ProfileStore
+    private lateinit var profileSpinner: Spinner
+    private lateinit var statusText: TextView
+    private lateinit var vlessInput: EditText
+    private val ioExecutor = Executors.newSingleThreadExecutor()
+    private val httpClient = OkHttpClient()
+    private val uiHandler = Handler(Looper.getMainLooper())
+    private val trafficTask = object : Runnable {
+        override fun run() {
+            if (XrayEngine.isRunning) {
+                val stats = XrayEngine.trafficStats()
+                findViewById<TextView>(R.id.trafficText).text =
+                    if (stats.isBlank()) "Трафик: обновляется..." else "Трафик: $stats"
+            }
+            uiHandler.postDelayed(this, 3000)
+        }
+    }
+    private var downloadId: Long = -1
+    private val downloadReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val id = intent?.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1) ?: -1
+            if (id != downloadId) return
+            val uri = downloadManagerUri(id)
+            if (uri == null) {
+                Toast.makeText(this@MainActivity, "Загрузка обновления не завершилась", Toast.LENGTH_LONG).show()
+                return
+            }
+            openApkInstaller(uri)
+        }
+    }
+    private val downloadManager: DownloadManager by lazy {
+        getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+    }
+    private val notificationPermission = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            enableUpdateNotifications()
+        } else {
+            Toast.makeText(this, "Разрешение на уведомления отклонено", Toast.LENGTH_LONG).show()
+        }
+    }
+    private val vpnStatusReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val connected = intent?.getBooleanExtra(GoblinVpnService.EXTRA_CONNECTED, false) == true
+            val message = intent?.getStringExtra(GoblinVpnService.EXTRA_STATUS)
+            if (connected) {
+                statusText.text = "Подключено"
+                findViewById<Button>(R.id.connectButton).text = "Отключить"
+                uiHandler.postDelayed({ checkVpnPing() }, 1200)
+            } else {
+                statusText.text = message?.takeIf { it != "Отсоединён" } ?: "Отсоединён"
+                findViewById<Button>(R.id.connectButton).text = "Подключить"
+            }
+        }
+    }
+
+    private val vpnPermission = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == RESULT_OK) {
+            startPreparedVpn()
+        } else {
+            Toast.makeText(this, "Разрешение VPN отклонено", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private val qrScanner = registerForActivityResult(ScanContract()) { result ->
+        val value = result.contents
+        if (!value.isNullOrBlank()) {
+            vlessInput.setText(value)
+            importProfile(value)
+        }
+    }
+
+    private val qrFilePicker = registerForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@registerForActivityResult
+        try {
+            val bitmap = contentResolver.openInputStream(uri)?.use(BitmapFactory::decodeStream)
+            if (bitmap == null) {
+                Toast.makeText(this, "Не удалось прочитать изображение", Toast.LENGTH_LONG).show()
+                return@registerForActivityResult
+            }
+            val pixels = IntArray(bitmap.width * bitmap.height)
+            bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+            val source = RGBLuminanceSource(bitmap.width, bitmap.height, pixels)
+            val result = runCatching {
+                MultiFormatReader().decode(BinaryBitmap(HybridBinarizer(source)))
+            }.getOrNull()
+            bitmap.recycle()
+            if (result?.text.isNullOrBlank()) {
+                Toast.makeText(this, "QR-код не найден на изображении", Toast.LENGTH_LONG).show()
+            } else {
+                vlessInput.setText(result.text)
+                importProfile(result.text)
+            }
+        } catch (_: Exception) {
+            Toast.makeText(this, "Не удалось распознать QR-код", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    override fun onCreate(savedInstanceState: android.os.Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_main)
+
+        profileStore = ProfileStore(this)
+        profileSpinner = findViewById(R.id.profileSpinner)
+        statusText = findViewById(R.id.statusText)
+        vlessInput = findViewById(R.id.vlessInput)
+
+        findViewById<Button>(R.id.importButton).setOnClickListener {
+            importProfile(vlessInput.text.toString())
+        }
+        findViewById<Button>(R.id.scanButton).setOnClickListener {
+            qrScanner.launch(
+                ScanOptions()
+                    .setPrompt("Наведите камеру на QR-код VLESS")
+                    .setBeepEnabled(true)
+                    .setOrientationLocked(true)
+            )
+        }
+        findViewById<Button>(R.id.scanFileButton).setOnClickListener {
+            qrFilePicker.launch(arrayOf("image/*"))
+        }
+        findViewById<Button>(R.id.subscriptionButton).setOnClickListener {
+            importSubscription(findViewById<EditText>(R.id.subscriptionInput).text.toString())
+        }
+        findViewById<Button>(R.id.connectButton).setOnClickListener {
+            if (XrayEngine.isRunning) {
+                stopVpn()
+            } else {
+                requestVpnPermission()
+            }
+        }
+        findViewById<Button>(R.id.settingsButton).setOnClickListener {
+            showSettings()
+        }
+        findViewById<Button>(R.id.pingButton).setOnClickListener {
+            checkVpnPing()
+        }
+        findViewById<Button>(R.id.bestServerButton).setOnClickListener {
+            selectBestServer()
+        }
+        findViewById<Button>(R.id.deleteProfileButton).setOnClickListener {
+            deleteSelectedProfile()
+        }
+        findViewById<Button>(R.id.refreshSubscriptionButton).setOnClickListener {
+            refreshSavedSubscription()
+        }
+
+        refreshProfiles()
+        refreshStatus()
+        uiHandler.postDelayed(trafficTask, 3000)
+        val filter = IntentFilter(GoblinVpnService.ACTION_STATUS)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(vpnStatusReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(vpnStatusReceiver, filter)
+        }
+        val downloadFilter = IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(downloadReceiver, downloadFilter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(downloadReceiver, downloadFilter)
+        }
+    }
+
+    override fun onDestroy() {
+        uiHandler.removeCallbacks(trafficTask)
+        runCatching { unregisterReceiver(vpnStatusReceiver) }
+        runCatching { unregisterReceiver(downloadReceiver) }
+        ioExecutor.shutdown()
+        super.onDestroy()
+    }
+
+    private fun importProfile(value: String) {
+        val profile = VlessProfile.parse(value)
+        if (profile == null) {
+            Toast.makeText(
+                this,
+                "Ссылка не распознана или протокол не поддерживается",
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+
+        profileStore.add(profile)
+        profileStore.recordQr(value)
+        vlessInput.text.clear()
+        refreshProfiles()
+        Toast.makeText(this, "Профиль добавлен: ${profile.name}", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun importSubscription(url: String) {
+        val trimmed = url.trim()
+        if (!trimmed.startsWith("http://", ignoreCase = true) &&
+            !trimmed.startsWith("https://", ignoreCase = true)
+        ) {
+            Toast.makeText(this, "Введите URL подписки", Toast.LENGTH_LONG).show()
+            return
+        }
+        getSharedPreferences("goblin_app", MODE_PRIVATE)
+            .edit()
+            .putString("subscription_url", trimmed)
+            .apply()
+
+        ioExecutor.execute {
+            try {
+                val response = httpClient.newCall(
+                    Request.Builder().url(trimmed).build()
+                ).execute()
+                val body = response.body.string()
+                if (!response.isSuccessful) {
+                    runOnUiThread {
+                        Toast.makeText(this, "Ошибка подписки: ${response.code}", Toast.LENGTH_LONG).show()
+                    }
+                    return@execute
+                }
+
+                val decoded = runCatching {
+                    String(Base64.decode(body.trim(), Base64.DEFAULT), Charsets.UTF_8)
+                }.getOrDefault(body)
+                val links = decoded.lines()
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .mapNotNull { VlessProfile.parse(it) }
+
+                links.forEach(profileStore::add)
+                runOnUiThread {
+                    refreshProfiles()
+                    if (links.isEmpty()) {
+                        Toast.makeText(this, "В подписке не найдено поддерживаемых профилей", Toast.LENGTH_LONG).show()
+                    } else {
+                        findViewById<EditText>(R.id.subscriptionInput).text.clear()
+                        Toast.makeText(this, "Импортировано профилей: ${links.size}", Toast.LENGTH_LONG).show()
+                    }
+                }
+            } catch (error: Exception) {
+                runOnUiThread {
+                    Toast.makeText(this, "Не удалось загрузить подписку", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    private fun showSettings() {
+        val prefs = getSharedPreferences("goblin_app", MODE_PRIVATE)
+        val lastCheck = prefs.getString("last_update_check", "Ещё не проверялось")
+        val published = prefs.getString("latest_release_published", "")
+        val releaseText = published?.takeIf { it.isNotBlank() }?.let { "Выпуск: $it" } ?: "Последний выпуск ещё не проверялся"
+        val currentVersion = try {
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "неизвестно"
+        } catch (_: PackageManager.NameNotFoundException) {
+            "неизвестно"
+        }
+
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Настройки")
+            .setMessage(
+                "Версия: $currentVersion\n" +
+                    "Последнее обновление: $lastCheck\n" +
+                    releaseText
+            )
+            .setNegativeButton("Закрыть", null)
+            .setNeutralButton("VPN-настройки") { _, _ ->
+                showVpnSettings()
+            }
+            .setPositiveButton("Проверить и обновить") { _, _ ->
+                checkAndDownloadUpdate()
+            }
+            .show()
+    }
+
+    private fun showVpnSettings() {
+        val prefs = getSharedPreferences("goblin_app", MODE_PRIVATE)
+        val labels = arrayOf(
+            "Автоподключение после запуска",
+            "Блокировать IPv6",
+            "Автообновление подписки",
+            "Настроить обход приложений",
+            "Показать историю QR",
+            "Уведомления об обновлениях"
+        )
+        val checked = booleanArrayOf(
+            prefs.getBoolean("auto_connect", false),
+            prefs.getBoolean("block_ipv6", true),
+            prefs.getBoolean("subscription_auto_refresh", false),
+            false,
+            false,
+            prefs.getBoolean("update_notifications", false)
+        )
+
+        MaterialAlertDialogBuilder(this)
+            .setTitle("VPN-настройки")
+            .setMultiChoiceItems(labels, checked) { _, index, value ->
+                checked[index] = value
+            }
+            .setNegativeButton("Отмена", null)
+            .setNeutralButton("DNS") { _, _ ->
+                showDnsSettings()
+            }
+            .setPositiveButton("Сохранить") { _, _ ->
+                prefs.edit()
+                    .putBoolean("auto_connect", checked[0])
+                    .putBoolean("block_ipv6", checked[1])
+                    .putBoolean("subscription_auto_refresh", checked[2])
+                    .apply()
+                if (checked[2]) {
+                    val request = PeriodicWorkRequestBuilder<SubscriptionRefreshWorker>(6, TimeUnit.HOURS)
+                        .setConstraints(
+                            Constraints.Builder()
+                                .setRequiredNetworkType(NetworkType.CONNECTED)
+                                .build()
+                        )
+                        .build()
+                    WorkManager.getInstance(this)
+                        .enqueueUniquePeriodicWork(
+                            "subscription_refresh",
+                            ExistingPeriodicWorkPolicy.UPDATE,
+                            request
+                        )
+                } else {
+                    WorkManager.getInstance(this).cancelUniqueWork("subscription_refresh")
+                }
+                Toast.makeText(this, "Настройки VPN сохранены", Toast.LENGTH_SHORT).show()
+                if (checked[3]) showExcludedAppsDialog()
+                if (checked[4]) showQrHistory()
+                if (checked[5]) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                    ) {
+                        notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    } else {
+                        enableUpdateNotifications()
+                    }
+                } else {
+                    disableUpdateNotifications()
+                }
+            }
+            .show()
+    }
+
+    private fun showQrHistory() {
+        val history = profileStore.qrHistory()
+        if (history.isEmpty()) {
+            Toast.makeText(this, "История QR пуста", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val labels = history.mapIndexed { index, value ->
+            val profile = VlessProfile.parse(value)
+            "${index + 1}. ${profile?.name ?: value.take(48)}"
+        }.toTypedArray()
+        MaterialAlertDialogBuilder(this)
+            .setTitle("История QR")
+            .setItems(labels) { _, index ->
+                findViewById<EditText>(R.id.vlessInput).setText(history[index])
+                importProfile(history[index])
+            }
+            .setNegativeButton("Закрыть", null)
+            .show()
+    }
+
+    private fun showExcludedAppsDialog() {
+        val prefs = getSharedPreferences("goblin_app", MODE_PRIVATE)
+        val saved = prefs.getStringSet("excluded_apps", emptySet()) ?: emptySet()
+        val apps = packageManager.getInstalledApplications(0)
+            .filter { (it.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) == 0 }
+            .distinctBy { it.packageName }
+            .sortedBy { it.loadLabel(packageManager).toString().lowercase() }
+        val labels = apps.map { it.loadLabel(packageManager).toString() }.toTypedArray()
+        val packageNames = apps.map { it.packageName }
+        val checked = packageNames.map { saved.contains(it) }.toBooleanArray()
+
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Не пропускать через VPN")
+            .setMultiChoiceItems(labels, checked) { _, index, value ->
+                checked[index] = value
+            }
+            .setNegativeButton("Отмена", null)
+            .setPositiveButton("Сохранить") { _, _ ->
+                val excluded = packageNames.filterIndexed { index, _ -> checked[index] }.toSet()
+                prefs.edit().putStringSet("excluded_apps", excluded).apply()
+                Toast.makeText(this, "Приложения сохранены", Toast.LENGTH_SHORT).show()
+            }
+            .show()
+    }
+
+    private fun enableUpdateNotifications() {
+        getSharedPreferences("goblin_app", MODE_PRIVATE)
+            .edit()
+            .putBoolean("update_notifications", true)
+            .apply()
+
+        val request = PeriodicWorkRequestBuilder<UpdateCheckWorker>(12, TimeUnit.HOURS)
+            .setConstraints(
+                Constraints.Builder()
+                    .setRequiredNetworkType(NetworkType.CONNECTED)
+                    .build()
+            )
+            .build()
+        WorkManager.getInstance(this).enqueueUniquePeriodicWork(
+            "update_check",
+            ExistingPeriodicWorkPolicy.UPDATE,
+            request
+        )
+        Toast.makeText(this, "Уведомления об обновлениях включены", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun disableUpdateNotifications() {
+        getSharedPreferences("goblin_app", MODE_PRIVATE)
+            .edit()
+            .putBoolean("update_notifications", false)
+            .apply()
+        WorkManager.getInstance(this).cancelUniqueWork("update_check")
+        Toast.makeText(this, "Уведомления об обновлениях выключены", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun showDnsSettings() {
+        val prefs = getSharedPreferences("goblin_app", MODE_PRIVATE)
+        val options = arrayOf("Cloudflare 1.1.1.1", "Google 8.8.8.8", "Quad9 9.9.9.9")
+        val primary = prefs.getString("dns_primary", "1.1.1.1")
+        val selected = when (primary) {
+            "8.8.8.8" -> 1
+            "9.9.9.9" -> 2
+            else -> 0
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle("DNS-сервер")
+            .setSingleChoiceItems(options, selected) { dialog, index ->
+                val dns = when (index) {
+                    1 -> "8.8.8.8" to "8.8.4.4"
+                    2 -> "9.9.9.9" to "149.112.112.112"
+                    else -> "1.1.1.1" to "1.0.0.1"
+                }
+                prefs.edit()
+                    .putString("dns_primary", dns.first)
+                    .putString("dns_secondary", dns.second)
+                    .apply()
+                dialog.dismiss()
+                Toast.makeText(this, "DNS сохранён", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Отмена", null)
+            .show()
+    }
+
+    private fun checkAndDownloadUpdate() {
+        Toast.makeText(this, "Проверяем новую версию...", Toast.LENGTH_SHORT).show()
+        ioExecutor.execute {
+            try {
+                val response = httpClient.newCall(
+                    Request.Builder()
+                        .url("https://api.github.com/repos/artembakhtarov15-byte/-1/releases/latest")
+                        .header("Accept", "application/vnd.github+json")
+                        .build()
+                ).execute()
+                val body = response.body.string()
+                if (!response.isSuccessful) {
+                    throw IllegalStateException("GitHub ответил ${response.code}")
+                }
+                val root = JsonParser.parseString(body).asJsonObject
+                val tag = root.get("tag_name")?.asString ?: ""
+                val published = root.get("published_at")?.asString ?: ""
+                val assets = root.getAsJsonArray("assets")
+                val apkAsset = assets?.firstOrNull { asset ->
+                    val objectValue = asset.asJsonObject
+                    objectValue.get("name")?.asString?.endsWith(".apk") == true
+                }?.asJsonObject
+                val apkUrl = apkAsset?.get("browser_download_url")?.asString
+                if (apkUrl.isNullOrBlank()) {
+                    throw IllegalStateException("APK не найден в релизе")
+                }
+
+                val now = SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault()).format(Date())
+                val prefs = getSharedPreferences("goblin_app", MODE_PRIVATE)
+                prefs.edit()
+                    .putString("last_update_check", now)
+                    .putString("latest_release_published", formatPublishedDate(published))
+                    .putString("latest_tag", tag)
+                    .apply()
+
+                runOnUiThread { startApkDownload(apkUrl, tag) }
+            } catch (error: Exception) {
+                runOnUiThread {
+                    Toast.makeText(this, "Ошибка обновления: ${error.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    private fun formatPublishedDate(raw: String): String {
+        if (raw.isBlank()) return ""
+        return runCatching {
+            val input = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US)
+            val date = input.parse(raw) ?: return raw
+            SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault()).format(date)
+        }.getOrDefault(raw)
+    }
+
+    private fun startApkDownload(url: String, tag: String) {
+        val fileName = "Goblin-VPN-$tag.apk"
+        val request = DownloadManager.Request(Uri.parse(url))
+            .setTitle("Обновление Goblin VPN $tag")
+            .setDescription("Скачивание APK...")
+            .setMimeType("application/vnd.android.package-archive")
+            .setAllowedOverMetered(true)
+            .setAllowedOverRoaming(false)
+            .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+            .setDestinationInExternalFilesDir(this, Environment.DIRECTORY_DOWNLOADS, fileName)
+
+        downloadId = downloadManager.enqueue(request)
+        Toast.makeText(this, "Загрузка обновления началась", Toast.LENGTH_LONG).show()
+    }
+
+    private fun downloadManagerUri(id: Long): Uri? {
+        val downloadedUri = downloadManager.getUriForDownloadedFile(id)
+        if (downloadedUri != null) return downloadedUri
+
+        val prefs = getSharedPreferences("goblin_app", MODE_PRIVATE)
+        val tag = prefs.getString("latest_tag", "latest") ?: "latest"
+        val file = File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "Goblin-VPN-$tag.apk")
+        if (!file.exists()) return null
+        return FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+    }
+
+    private fun openApkInstaller(uri: Uri) {
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        try {
+            startActivity(intent)
+        } catch (_: Exception) {
+            Toast.makeText(this, "Не удалось открыть установщик APK", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun selectBestServer() {
+        val profiles = profileStore.all()
+        if (profiles.isEmpty()) {
+            findViewById<TextView>(R.id.pingText).text = "Пинг: нет сохранённых серверов"
+            return
+        }
+        val pingText = findViewById<TextView>(R.id.pingText)
+        val button = findViewById<Button>(R.id.bestServerButton)
+        pingText.text = "Поиск лучшего сервера..."
+        button.isEnabled = false
+        ioExecutor.execute {
+            var best: VlessProfile? = null
+            var bestLatency = Long.MAX_VALUE
+            profiles.forEach { profile ->
+                val started = System.nanoTime()
+                val latency = runCatching {
+                    Socket().use { socket ->
+                        socket.connect(InetSocketAddress(profile.host, profile.port), 3000)
+                        ((System.nanoTime() - started) / 1_000_000).coerceAtLeast(1)
+                    }
+                }.getOrNull()
+                if (latency != null && latency < bestLatency) {
+                    bestLatency = latency
+                    best = profile
+                }
+            }
+            runOnUiThread {
+                button.isEnabled = true
+                val selected = best
+                if (selected == null) {
+                    pingText.text = "Пинг: доступных серверов нет"
+                } else {
+                    val index = profiles.indexOf(selected)
+                    profileSpinner.setSelection(index)
+                    pingText.text = "Лучший сервер: ${selected.name} · ${bestLatency} мс"
+                }
+            }
+        }
+    }
+
+    private fun checkVpnPing() {
+        val pingText = findViewById<TextView>(R.id.pingText)
+        val pingButton = findViewById<Button>(R.id.pingButton)
+        pingText.text = "Проверка реального интернета..."
+        pingButton.isEnabled = false
+
+        ioExecutor.execute {
+            val started = System.nanoTime()
+            val result = runCatching {
+                val response = httpClient.newBuilder()
+                    .callTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+                    .connectTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+                    .readTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+                    .build()
+                    .newCall(
+                        Request.Builder()
+                            .url("https://www.cloudflare.com/cdn-cgi/trace")
+                            .header("Cache-Control", "no-cache")
+                            .build()
+                    )
+                    .execute()
+                if (!response.isSuccessful) throw IllegalStateException("HTTP ${response.code}")
+                val body = response.body.string()
+                val latency = ((System.nanoTime() - started) / 1_000_000).coerceAtLeast(1)
+                latency to body
+            }
+            runOnUiThread {
+                pingButton.isEnabled = true
+                result.fold(
+                    onSuccess = { (milliseconds, body) ->
+                        val ip = body.lineSequence()
+                            .firstOrNull { it.startsWith("ip=") }
+                            ?.substringAfter("ip=")
+                        pingText.text = "VPN работает: $milliseconds мс${if (ip.isNullOrBlank()) "" else " · IP $ip"}"
+                    },
+                    onFailure = {
+                        pingText.text = "VPN не даёт интернет · проверьте профиль"
+                        statusText.text = "Нет интернет-доступа"
+                    }
+                )
+            }
+        }
+    }
+
+    private fun refreshProfiles() {
+        val profiles = profileStore.all()
+        val names = if (profiles.isEmpty()) {
+            listOf("Нет сохранённых профилей")
+        } else {
+            profiles.map { "${it.name} · ${it.host}:${it.port}" }
+        }
+        profileSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, names)
+        val selectedUri = getSharedPreferences("goblin_app", MODE_PRIVATE)
+            .getString("selected_profile_uri", "")
+        val index = profiles.indexOfFirst { it.rawUri == selectedUri }
+        if (index >= 0) profileSpinner.setSelection(index)
+        profileSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: android.view.View?, position: Int, id: Long) {
+                if (position in profiles.indices) {
+                    getSharedPreferences("goblin_app", MODE_PRIVATE)
+                        .edit()
+                        .putString("selected_profile_uri", profiles[position].rawUri)
+                        .apply()
+                }
+            }
+            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+        }
+    }
+
+    private fun deleteSelectedProfile() {
+        val profile = selectedProfile()
+        if (profile == null) {
+            Toast.makeText(this, "Нет профиля для удаления", Toast.LENGTH_SHORT).show()
+            return
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Удалить профиль?")
+            .setMessage(profile.name)
+            .setNegativeButton("Отмена", null)
+            .setPositiveButton("Удалить") { _, _ ->
+                profileStore.remove(profile)
+                refreshProfiles()
+                getSharedPreferences("goblin_app", MODE_PRIVATE)
+                    .edit()
+                    .remove("selected_profile_uri")
+                    .apply()
+                Toast.makeText(this, "Профиль удалён", Toast.LENGTH_SHORT).show()
+            }
+            .show()
+    }
+
+    private fun refreshSavedSubscription() {
+        val url = getSharedPreferences("goblin_app", MODE_PRIVATE)
+            .getString("subscription_url", "")
+            .orEmpty()
+        if (url.isBlank()) {
+            Toast.makeText(this, "Сначала импортируйте подписку по URL", Toast.LENGTH_LONG).show()
+            return
+        }
+        findViewById<EditText>(R.id.subscriptionInput).setText(url)
+        importSubscription(url)
+    }
+
+    private fun selectedProfile(): VlessProfile? {
+        val profiles = profileStore.all()
+        if (profiles.isEmpty() || profileSpinner.selectedItemPosition >= profiles.size) return null
+        return profiles[profileSpinner.selectedItemPosition]
+    }
+
+    private fun requestVpnPermission() {
+        val profile = selectedProfile()
+        if (profile == null) {
+            Toast.makeText(this, "Сначала добавьте VLESS-профиль", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        val permissionIntent = VpnService.prepare(this)
+        if (permissionIntent != null) {
+            vpnPermission.launch(permissionIntent)
+        } else {
+            startPreparedVpn()
+        }
+    }
+
+    private fun startPreparedVpn() {
+        val profile = selectedProfile() ?: return
+        val intent = Intent(this, GoblinVpnService::class.java)
+            .putExtra(GoblinVpnService.EXTRA_PROFILE, profile.rawUri)
+        startService(intent)
+        findViewById<Button>(R.id.connectButton).text = "Отключить"
+        statusText.text = "Подключение..."
+    }
+
+    private fun stopVpn() {
+        val intent = Intent(this, GoblinVpnService::class.java)
+            .setAction(GoblinVpnService.ACTION_STOP)
+        startService(intent)
+        findViewById<Button>(R.id.connectButton).text = "Подключить"
+        statusText.text = "Отсоединён"
+    }
+
+    private fun refreshStatus() {
+        if (XrayEngine.isRunning) {
+            statusText.text = "Подключено"
+            findViewById<Button>(R.id.connectButton).text = "Отключить"
+        } else {
+            statusText.text = "Отсоединён"
+            findViewById<Button>(R.id.connectButton).text = "Подключить"
+        }
+    }
+}
