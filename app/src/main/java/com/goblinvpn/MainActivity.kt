@@ -50,6 +50,8 @@ import androidx.work.NetworkType
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import java.util.concurrent.TimeUnit
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.Manifest
 
 class MainActivity : AppCompatActivity() {
@@ -370,13 +372,87 @@ class MainActivity : AppCompatActivity() {
                     releaseText
             )
             .setNegativeButton("Закрыть", null)
-            .setNeutralButton("VPN-настройки") { _, _ ->
-                showVpnSettings()
+            .setNeutralButton("Техподдержка") { _, _ ->
+                showSupport()
             }
             .setPositiveButton("Проверить и обновить") { _, _ ->
                 checkAndDownloadUpdate()
             }
             .show()
+    }
+
+    private fun showSupport() {
+        val actions = arrayOf(
+            "Копировать диагностику",
+            "Сообщить о проблеме на GitHub",
+            "Отправить диагностику серверу",
+            "Настроить адрес отчетов",
+            "VPN-настройки"
+        )
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Техподдержка Goblin VPN")
+            .setItems(actions) { _, index ->
+                when (index) {
+                    0 -> copyDiagnostics()
+                    1 -> openGitHubSupport()
+                    2 -> sendManualDiagnostic()
+                    3 -> showCrashEndpointDialog()
+                    4 -> showVpnSettings()
+                }
+            }
+            .setNegativeButton("Закрыть", null)
+            .show()
+    }
+
+    private fun diagnosticText(): String {
+        val version = runCatching {
+            packageManager.getPackageInfo(packageName, 0).versionName
+        }.getOrDefault("unknown")
+        val status = statusText.text.toString()
+        val ping = findViewById<TextView>(R.id.pingText).text.toString()
+        val xrayError = XrayEngine.lastError
+        val body = buildString {
+            append("Goblin VPN $version\n")
+            append("Android ${android.os.Build.VERSION.RELEASE} (API ${android.os.Build.VERSION.SDK_INT})\n")
+            append("Статус: $status\n")
+            append("Проверка: $ping\n")
+            if (xrayError.isNotBlank()) append("Ошибка ядра: ${CrashReporter.sanitize(xrayError)}\n")
+        }
+        return body
+    }
+
+    private fun copyDiagnostics() {
+        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText("Goblin VPN диагностика", diagnosticText()))
+        Toast.makeText(this, "Диагностика скопирована", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun openGitHubSupport() {
+        val issueText = Uri.encode(
+            "${diagnosticText()}\n\nОпишите проблему:\n"
+        )
+        val uri = Uri.parse(
+            "https://github.com/artembakhtarov15-byte/-1/issues/new?title=" +
+                Uri.encode("Goblin VPN проблема") +
+                "&body=$issueText"
+        )
+        runCatching { startActivity(Intent(Intent.ACTION_VIEW, uri)) }
+            .onFailure {
+                Toast.makeText(this, "Не удалось открыть поддержку", Toast.LENGTH_LONG).show()
+            }
+    }
+
+    private fun sendManualDiagnostic() {
+        if (!CrashReporter.consentEnabled(this)) {
+            Toast.makeText(this, "Сначала разрешите отчеты об ошибках", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (CrashReporter.endpoint(this).isBlank()) {
+            showCrashEndpointDialog()
+            return
+        }
+        CrashReporter.send(this, "manual_support", diagnosticText())
+        Toast.makeText(this, "Диагностика отправлена", Toast.LENGTH_SHORT).show()
     }
 
     private fun showVpnSettings() {
