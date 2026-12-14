@@ -66,7 +66,10 @@ class GoblinVpnService : VpnService() {
             broadcastStatus(false, XrayEngine.lastError)
             stop()
         } else {
-            if (Tun2SocksManager.start(applicationContext, fd, 10808)) {
+            if (!XrayEngine.waitForSocks()) {
+                broadcastStatus(false, XrayEngine.lastError)
+                stop()
+            } else if (Tun2SocksManager.start(applicationContext, fd, 10808)) {
                 tunnelStarted = true
                 broadcastStatus(true, "Подключено")
             } else {

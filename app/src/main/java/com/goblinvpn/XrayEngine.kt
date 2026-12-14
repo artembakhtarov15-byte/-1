@@ -7,6 +7,8 @@ import libv2ray.Libv2ray
 import go.Seq
 import android.util.Log
 import java.util.concurrent.atomic.AtomicBoolean
+import java.net.InetSocketAddress
+import java.net.Socket
 
 object XrayEngine {
     private const val TAG = "XrayEngine"
@@ -38,7 +40,7 @@ object XrayEngine {
             }
             val nextController = Libv2ray.newCoreController(callback)
             nextController.startLoop(configJson, tunFd)
-            if (!nextController.isRunning) {
+            if (!nextController.isRunning || !waitForSocks()) {
                 lastError = "Ядро Xray не запустилось"
                 Log.e(TAG, lastError)
                 false
@@ -64,6 +66,22 @@ object XrayEngine {
 
     fun trafficStats(): String =
         runCatching { controller?.queryAllOutboundTrafficStats() ?: "" }.getOrDefault("")
+
+    fun waitForSocks(timeoutMs: Long = 8000): Boolean {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            val ready = runCatching {
+                Socket().use { socket ->
+                    socket.connect(InetSocketAddress("127.0.0.1", 10808), 500)
+                    true
+                }
+            }.getOrDefault(false)
+            if (ready) return true
+            Thread.sleep(250)
+        }
+        lastError = "SOCKS-порт 10808 не стал доступен"
+        return false
+    }
 
     fun version(): String =
         runCatching { Libv2ray.checkVersionX() }.getOrDefault("Unknown")
