@@ -53,6 +53,7 @@ import java.util.concurrent.TimeUnit
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.Manifest
+import androidx.core.content.ContextCompat
 
 class MainActivity : AppCompatActivity() {
     private lateinit var profileStore: ProfileStore
@@ -61,6 +62,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var vlessInput: EditText
     private val ioExecutor = Executors.newSingleThreadExecutor()
     private val httpClient = OkHttpClient()
+    private val trafficHistory by lazy { TrafficHistory(applicationContext) }
+    private val serverMemory by lazy { ServerMemory(applicationContext) }
     private val exportBackup = registerForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
@@ -245,17 +248,19 @@ class MainActivity : AppCompatActivity() {
         refreshStatus()
         uiHandler.postDelayed(trafficTask, 3000)
         val filter = IntentFilter(GoblinVpnService.ACTION_STATUS)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            registerReceiver(vpnStatusReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
-        } else {
-            registerReceiver(vpnStatusReceiver, filter)
-        }
+        ContextCompat.registerReceiver(
+            this,
+            vpnStatusReceiver,
+            filter,
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
         val downloadFilter = IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            registerReceiver(downloadReceiver, downloadFilter, Context.RECEIVER_NOT_EXPORTED)
-        } else {
-            registerReceiver(downloadReceiver, downloadFilter)
-        }
+        ContextCompat.registerReceiver(
+            this,
+            downloadReceiver,
+            downloadFilter,
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
     }
 
     override fun onDestroy() {
@@ -432,6 +437,24 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
+    private fun showTrafficHistory(days: Int) {
+        val totals = trafficHistory.totals(days)
+        val upload = formatBytes(totals.uploadBytes)
+        val download = formatBytes(totals.downloadBytes)
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Трафик за $days ${if (days == 1) "день" else "дн."}")
+            .setMessage("Загрузка: $upload\nСкачивание: $download")
+            .setNegativeButton("Закрыть", null)
+            .show()
+    }
+
+    private fun formatBytes(bytes: Long): String {
+        if (bytes < 1024) return "$bytes B"
+        if (bytes < 1024 * 1024) return "${bytes / 1024} KB"
+        if (bytes < 1024 * 1024 * 1024) return "${bytes / (1024 * 1024)} MB"
+        return "${bytes / (1024 * 1024 * 1024)} GB"
+    }
+
     private fun runLeakDiagnostics() {
         Toast.makeText(this, "Проверка DNS и интернет-маршрута...", Toast.LENGTH_SHORT).show()
         ioExecutor.execute {
@@ -479,6 +502,9 @@ class MainActivity : AppCompatActivity() {
             "Импорт резервной копии",
             "История подключений",
             "Проверка DNS и утечек",
+            "Трафик за день",
+            "Трафик за 7 дней",
+            "Трафик за 30 дней",
             "VPN-настройки"
         )
         MaterialAlertDialogBuilder(this)
@@ -493,7 +519,10 @@ class MainActivity : AppCompatActivity() {
                     5 -> importBackup.launch(arrayOf("application/json"))
                     6 -> showSessionHistory()
                     7 -> runLeakDiagnostics()
-                    8 -> showVpnSettings()
+                    8 -> showTrafficHistory(1)
+                    9 -> showTrafficHistory(7)
+                    10 -> showTrafficHistory(30)
+                    11 -> showVpnSettings()
                 }
             }
             .setNegativeButton("Закрыть", null)

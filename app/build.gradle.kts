@@ -14,8 +14,8 @@ android {
         applicationId = "com.goblinvpn"
         minSdk = 24
         targetSdk = 36
-        versionCode = 16
-        versionName = "0.3.6"
+        versionCode = 17
+        versionName = "0.3.7"
         ndk {
             abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
         }
