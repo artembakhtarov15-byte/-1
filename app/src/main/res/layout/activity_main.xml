@@ -80,26 +80,6 @@
                 android:textColor="#B7C0B7"
                 android:textSize="13sp" />
 
-            <Button
-                android:id="@+id/pingButton"
-                android:layout_width="match_parent"
-                android:layout_height="48dp"
-                android:layout_marginTop="10dp"
-                android:background="@drawable/secondary_card"
-                android:text="Проверить пинг VPN"
-                android:textAllCaps="false"
-                android:textColor="#FFFFFF" />
-
-            <TextView
-                android:id="@+id/pingText"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:gravity="center"
-                android:text="Пинг: не проверялся"
-                android:textColor="#9AFF5A"
-                android:textSize="13sp" />
-
             <FrameLayout
                 android:layout_width="168dp"
                 android:layout_height="168dp"
