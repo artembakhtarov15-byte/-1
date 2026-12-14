@@ -31,7 +31,6 @@ class GoblinVpnService : VpnService() {
             return START_NOT_STICKY
         }
 
-        startForeground(NOTIFICATION_ID, createNotification("Подключение"))
         tunInterface?.close()
         tunInterface = Builder()
             .setSession("Goblin VPN")
@@ -63,8 +62,6 @@ class GoblinVpnService : VpnService() {
             stop()
         } else {
             broadcastStatus(true, "Подключено")
-            val notificationManager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
-            notificationManager.notify(NOTIFICATION_ID, createNotification("Подключено"))
         }
         return START_NOT_STICKY
     }
@@ -74,7 +71,6 @@ class GoblinVpnService : VpnService() {
         tunInterface?.close()
         tunInterface = null
         broadcastStatus(false, "Отсоединён")
-        stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 

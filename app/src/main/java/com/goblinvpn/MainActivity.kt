@@ -28,6 +28,17 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.IntentFilter
 import android.os.Build
+import android.app.DownloadManager
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Environment
+import androidx.core.content.FileProvider
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.google.gson.JsonParser
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
     private lateinit var profileStore: ProfileStore
@@ -36,6 +47,22 @@ class MainActivity : AppCompatActivity() {
     private lateinit var vlessInput: EditText
     private val ioExecutor = Executors.newSingleThreadExecutor()
     private val httpClient = OkHttpClient()
+    private var downloadId: Long = -1
+    private val downloadReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val id = intent?.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1) ?: -1
+            if (id != downloadId) return
+            val uri = downloadManagerUri(id)
+            if (uri == null) {
+                Toast.makeText(this@MainActivity, "Загрузка обновления не завершилась", Toast.LENGTH_LONG).show()
+                return
+            }
+            openApkInstaller(uri)
+        }
+    }
+    private val downloadManager: DownloadManager by lazy {
+        getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+    }
     private val vpnStatusReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             val connected = intent?.getBooleanExtra(GoblinVpnService.EXTRA_CONNECTED, false) == true
@@ -129,6 +156,9 @@ class MainActivity : AppCompatActivity() {
                 requestVpnPermission()
             }
         }
+        findViewById<Button>(R.id.settingsButton).setOnClickListener {
+            showSettings()
+        }
 
         refreshProfiles()
         refreshStatus()
@@ -138,10 +168,17 @@ class MainActivity : AppCompatActivity() {
         } else {
             registerReceiver(vpnStatusReceiver, filter)
         }
+        val downloadFilter = IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(downloadReceiver, downloadFilter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(downloadReceiver, downloadFilter)
+        }
     }
 
     override fun onDestroy() {
         runCatching { unregisterReceiver(vpnStatusReceiver) }
+        runCatching { unregisterReceiver(downloadReceiver) }
         ioExecutor.shutdown()
         super.onDestroy()
     }
@@ -204,6 +241,123 @@ class MainActivity : AppCompatActivity() {
                     Toast.makeText(this, "Не удалось загрузить подписку", Toast.LENGTH_LONG).show()
                 }
             }
+        }
+    }
+
+    private fun showSettings() {
+        val prefs = getSharedPreferences("goblin_app", MODE_PRIVATE)
+        val lastCheck = prefs.getString("last_update_check", "Ещё не проверялось")
+        val published = prefs.getString("latest_release_published", "")
+        val releaseText = published?.takeIf { it.isNotBlank() }?.let { "Выпуск: $it" } ?: "Последний выпуск ещё не проверялся"
+        val currentVersion = try {
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "неизвестно"
+        } catch (_: PackageManager.NameNotFoundException) {
+            "неизвестно"
+        }
+
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Настройки")
+            .setMessage(
+                "Версия: $currentVersion\n" +
+                    "Последнее обновление: $lastCheck\n" +
+                    releaseText
+            )
+            .setNegativeButton("Закрыть", null)
+            .setPositiveButton("Проверить и обновить") { _, _ ->
+                checkAndDownloadUpdate()
+            }
+            .show()
+    }
+
+    private fun checkAndDownloadUpdate() {
+        Toast.makeText(this, "Проверяем новую версию...", Toast.LENGTH_SHORT).show()
+        ioExecutor.execute {
+            try {
+                val response = httpClient.newCall(
+                    Request.Builder()
+                        .url("https://api.github.com/repos/artembakhtarov15-byte/-1/releases/latest")
+                        .header("Accept", "application/vnd.github+json")
+                        .build()
+                ).execute()
+                val body = response.body.string()
+                if (!response.isSuccessful) {
+                    throw IllegalStateException("GitHub ответил ${response.code}")
+                }
+                val root = JsonParser.parseString(body).asJsonObject
+                val tag = root.get("tag_name")?.asString ?: ""
+                val published = root.get("published_at")?.asString ?: ""
+                val assets = root.getAsJsonArray("assets")
+                val apkAsset = assets?.firstOrNull { asset ->
+                    val objectValue = asset.asJsonObject
+                    objectValue.get("name")?.asString?.endsWith(".apk") == true
+                }?.asJsonObject
+                val apkUrl = apkAsset?.get("browser_download_url")?.asString
+                if (apkUrl.isNullOrBlank()) {
+                    throw IllegalStateException("APK не найден в релизе")
+                }
+
+                val now = SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault()).format(Date())
+                val prefs = getSharedPreferences("goblin_app", MODE_PRIVATE)
+                prefs.edit()
+                    .putString("last_update_check", now)
+                    .putString("latest_release_published", formatPublishedDate(published))
+                    .putString("latest_tag", tag)
+                    .apply()
+
+                runOnUiThread { startApkDownload(apkUrl, tag) }
+            } catch (error: Exception) {
+                runOnUiThread {
+                    Toast.makeText(this, "Ошибка обновления: ${error.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    private fun formatPublishedDate(raw: String): String {
+        if (raw.isBlank()) return ""
+        return runCatching {
+            val input = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US)
+            val date = input.parse(raw) ?: return raw
+            SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault()).format(date)
+        }.getOrDefault(raw)
+    }
+
+    private fun startApkDownload(url: String, tag: String) {
+        val fileName = "Goblin-VPN-$tag.apk"
+        val request = DownloadManager.Request(Uri.parse(url))
+            .setTitle("Обновление Goblin VPN $tag")
+            .setDescription("Скачивание APK...")
+            .setMimeType("application/vnd.android.package-archive")
+            .setAllowedOverMetered(true)
+            .setAllowedOverRoaming(false)
+            .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+            .setDestinationInExternalFilesDir(this, Environment.DIRECTORY_DOWNLOADS, fileName)
+
+        downloadId = downloadManager.enqueue(request)
+        Toast.makeText(this, "Загрузка обновления началась", Toast.LENGTH_LONG).show()
+    }
+
+    private fun downloadManagerUri(id: Long): Uri? {
+        val downloadedUri = downloadManager.getUriForDownloadedFile(id)
+        if (downloadedUri != null) return downloadedUri
+
+        val prefs = getSharedPreferences("goblin_app", MODE_PRIVATE)
+        val tag = prefs.getString("latest_tag", "latest") ?: "latest"
+        val file = File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "Goblin-VPN-$tag.apk")
+        if (!file.exists()) return null
+        return FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+    }
+
+    private fun openApkInstaller(uri: Uri) {
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        try {
+            startActivity(intent)
+        } catch (_: Exception) {
+            Toast.makeText(this, "Не удалось открыть установщик APK", Toast.LENGTH_LONG).show()
         }
     }
 
