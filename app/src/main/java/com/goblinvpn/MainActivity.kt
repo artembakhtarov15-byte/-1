@@ -39,6 +39,8 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.net.InetSocketAddress
+import java.net.Socket
 
 class MainActivity : AppCompatActivity() {
     private lateinit var profileStore: ProfileStore
@@ -158,6 +160,9 @@ class MainActivity : AppCompatActivity() {
         }
         findViewById<Button>(R.id.settingsButton).setOnClickListener {
             showSettings()
+        }
+        findViewById<Button>(R.id.pingButton).setOnClickListener {
+            checkVpnPing()
         }
 
         refreshProfiles()
@@ -358,6 +363,41 @@ class MainActivity : AppCompatActivity() {
             startActivity(intent)
         } catch (_: Exception) {
             Toast.makeText(this, "Не удалось открыть установщик APK", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun checkVpnPing() {
+        val profile = selectedProfile()
+        if (profile == null) {
+            findViewById<TextView>(R.id.pingText).text = "Пинг: сначала выберите сервер"
+            Toast.makeText(this, "Сначала импортируйте профиль", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        val pingText = findViewById<TextView>(R.id.pingText)
+        val pingButton = findViewById<Button>(R.id.pingButton)
+        pingText.text = "Пинг: проверка..."
+        pingButton.isEnabled = false
+
+        ioExecutor.execute {
+            val started = System.nanoTime()
+            val result = runCatching {
+                Socket().use { socket ->
+                    socket.connect(InetSocketAddress(profile.host, profile.port), 5000)
+                    ((System.nanoTime() - started) / 1_000_000).coerceAtLeast(1)
+                }
+            }
+            runOnUiThread {
+                pingButton.isEnabled = true
+                result.fold(
+                    onSuccess = { milliseconds ->
+                        pingText.text = "Пинг: ${milliseconds} мс · ${profile.name}"
+                    },
+                    onFailure = {
+                        pingText.text = "Пинг: недоступен · ${profile.host}:${profile.port}"
+                    }
+                )
+            }
         }
     }
 
