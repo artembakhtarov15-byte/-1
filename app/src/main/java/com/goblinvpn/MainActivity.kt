@@ -61,6 +61,34 @@ class MainActivity : AppCompatActivity() {
     private lateinit var vlessInput: EditText
     private val ioExecutor = Executors.newSingleThreadExecutor()
     private val httpClient = OkHttpClient()
+    private val exportBackup = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri == null) return@registerForActivityResult
+        try {
+            contentResolver.openOutputStream(uri)?.use { stream ->
+                stream.write(profileStore.exportJson().toByteArray(Charsets.UTF_8))
+            }
+            Toast.makeText(this, "Резервная копия сохранена", Toast.LENGTH_SHORT).show()
+        } catch (_: Exception) {
+            Toast.makeText(this, "Не удалось сохранить резервную копию", Toast.LENGTH_LONG).show()
+        }
+    }
+    private val importBackup = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@registerForActivityResult
+        try {
+            val raw = contentResolver.openInputStream(uri)?.use {
+                it.bufferedReader(Charsets.UTF_8).readText()
+            }.orEmpty()
+            val imported = profileStore.importJson(raw)
+            refreshProfiles()
+            Toast.makeText(this, "Импортировано профилей: $imported", Toast.LENGTH_LONG).show()
+        } catch (_: Exception) {
+            Toast.makeText(this, "Не удалось прочитать резервную копию", Toast.LENGTH_LONG).show()
+        }
+    }
     private val uiHandler = Handler(Looper.getMainLooper())
     private val trafficTask = object : Runnable {
         override fun run() {
@@ -381,12 +409,76 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
+    private fun showSessionHistory() {
+        val history = SessionHistory(this).all()
+        if (history.isEmpty()) {
+            Toast.makeText(this, "История подключений пустa", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val labels = history.take(30).map { record ->
+            val start = java.text.SimpleDateFormat(
+                "dd.MM HH:mm",
+                java.util.Locale.getDefault()
+            ).format(java.util.Date(record.startedAt))
+            val duration = record.endedAt?.let {
+                ((it - record.startedAt) / 1000).coerceAtLeast(0)
+            } ?: 0
+            "$start · ${record.profileName} · ${duration}s · ${record.status}"
+        }.toTypedArray()
+        MaterialAlertDialogBuilder(this)
+            .setTitle("История подключений")
+            .setItems(labels, null)
+            .setNegativeButton("Закрыть", null)
+            .show()
+    }
+
+    private fun runLeakDiagnostics() {
+        Toast.makeText(this, "Проверка DNS и интернет-маршрута...", Toast.LENGTH_SHORT).show()
+        ioExecutor.execute {
+            val dns = runCatching {
+                java.net.InetAddress.getAllByName("cloudflare.com")
+                    .take(3)
+                    .joinToString(", ") { it.hostAddress ?: "unknown" }
+            }.getOrElse { "Ошибка: ${it.message}" }
+
+            val http = runCatching {
+                val response = httpClient.newBuilder()
+                    .callTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+                    .build()
+                    .newCall(Request.Builder().url("https://www.cloudflare.com/cdn-cgi/trace").build())
+                    .execute()
+                val body = response.body.string()
+                val ip = body.lineSequence().firstOrNull { it.startsWith("ip=") }
+                    ?.substringAfter("ip=")
+                "HTTP ${response.code}" + if (!ip.isNullOrBlank()) " · IP $ip" else ""
+            }.getOrElse { "Ошибка: ${it.message}" }
+
+            runOnUiThread {
+                val report = "DNS:\n$dns\n\nИнтернет:\n$http"
+                MaterialAlertDialogBuilder(this)
+                    .setTitle("Проверка утечек")
+                    .setMessage(report)
+                    .setNegativeButton("Закрыть", null)
+                    .setPositiveButton("Скопировать") { _, _ ->
+                        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        clipboard.setPrimaryClip(ClipData.newPlainText("Goblin VPN leak test", report))
+                        Toast.makeText(this, "Результат скопирован", Toast.LENGTH_SHORT).show()
+                    }
+                    .show()
+            }
+        }
+    }
+
     private fun showSupport() {
         val actions = arrayOf(
             "Копировать диагностику",
             "Сообщить о проблеме на GitHub",
             "Отправить диагностику серверу",
             "Настроить адрес отчетов",
+            "Экспорт резервной копии",
+            "Импорт резервной копии",
+            "История подключений",
+            "Проверка DNS и утечек",
             "VPN-настройки"
         )
         MaterialAlertDialogBuilder(this)
@@ -397,7 +489,11 @@ class MainActivity : AppCompatActivity() {
                     1 -> openGitHubSupport()
                     2 -> sendManualDiagnostic()
                     3 -> showCrashEndpointDialog()
-                    4 -> showVpnSettings()
+                    4 -> exportBackup.launch("goblin-vpn-backup.json")
+                    5 -> importBackup.launch(arrayOf("application/json"))
+                    6 -> showSessionHistory()
+                    7 -> runLeakDiagnostics()
+                    8 -> showVpnSettings()
                 }
             }
             .setNegativeButton("Закрыть", null)

@@ -13,15 +13,30 @@ class GoblinVpnService : VpnService() {
     private var tunInterface: ParcelFileDescriptor? = null
     private var tunnelStarted = false
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private lateinit var sessionHistory: SessionHistory
 
     override fun onCreate() {
         super.onCreate()
+        sessionHistory = SessionHistory(applicationContext)
         val manager = getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onLost(network: Network) {
                 if (tunnelStarted) {
                     broadcastStatus(false, "Сеть сменена или недоступна")
                     stop()
+                }
+            }
+            override fun onAvailable(network: Network) {
+                val prefs = getSharedPreferences("goblin_app", MODE_PRIVATE)
+                val autoReconnect = prefs.getBoolean("auto_connect", false)
+                val savedProfile = prefs.getString("selected_profile_uri", "").orEmpty()
+                if (autoReconnect && savedProfile.isNotBlank() && !tunnelStarted) {
+                    android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                        startService(
+                            Intent(applicationContext, GoblinVpnService::class.java)
+                                .putExtra(EXTRA_PROFILE, savedProfile)
+                        )
+                    }, 1500)
                 }
             }
         }
@@ -97,6 +112,7 @@ class GoblinVpnService : VpnService() {
                 stop()
             } else if (Tun2SocksManager.start(applicationContext, fd, 10808)) {
                 tunnelStarted = true
+                sessionHistory.start(profile.name)
                 broadcastStatus(true, "Подключено")
             } else {
                 broadcastStatus(false, "TUN-туннель не запустился")
@@ -107,6 +123,9 @@ class GoblinVpnService : VpnService() {
     }
 
     private fun stop() {
+        if (::sessionHistory.isInitialized && tunnelStarted) {
+            sessionHistory.stop("Отсоединено")
+        }
         if (tunnelStarted) {
             Tun2SocksManager.stop()
             tunnelStarted = false

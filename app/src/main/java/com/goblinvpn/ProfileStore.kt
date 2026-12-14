@@ -89,4 +89,38 @@ class ProfileStore(context: Context) {
             }
         }.take(20)
     }
+
+    fun exportJson(): String {
+        val array = JSONArray()
+        all().forEach { profile ->
+            array.put(
+                JSONObject()
+                    .put("uuid", profile.uuid)
+                    .put("host", profile.host)
+                    .put("port", profile.port)
+                    .put("name", profile.name)
+                    .put("rawUri", profile.rawUri)
+                    .put("protocol", profile.protocol)
+                    .put("params", JSONObject(profile.params))
+            )
+        }
+        return JSONObject().put("profiles", array).toString(2)
+    }
+
+    fun importJson(raw: String): Int {
+        val root = runCatching { JSONObject(raw) }.getOrNull()
+            ?: return 0
+        val array = root.optJSONArray("profiles") ?: JSONArray()
+        var added = 0
+        for (index in 0 until array.length()) {
+            val item = array.optJSONObject(index) ?: continue
+            val uri = item.optString("rawUri")
+            val profile = VlessProfile.parse(uri)
+            if (profile != null) {
+                add(profile)
+                added++
+            }
+        }
+        return added
+    }
 }

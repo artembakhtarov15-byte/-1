@@ -1,6 +1,8 @@
 import json
 import sqlite3
 import threading
+import os
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
@@ -8,6 +10,9 @@ from urllib.parse import urlparse
 HOST = "0.0.0.0"
 PORT = 8080
 DB_PATH = Path(__file__).with_name("crash_reports.sqlite3")
+RATE_LIMIT = int(os.getenv("CRASH_REPORT_RATE_LIMIT", "30"))
+REPORT_TOKEN = os.getenv("CRASH_REPORT_TOKEN", "")
+RATE_WINDOW = {}
 
 
 def init_db():
@@ -61,6 +66,21 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(404, {"error": "not found"})
             return
 
+        if REPORT_TOKEN:
+            authorization = self.headers.get("Authorization", "")
+            if authorization != f"Bearer {REPORT_TOKEN}":
+                self.send_json(401, {"error": "unauthorized"})
+                return
+
+        key = self.headers.get("X-Forwarded-For", self.client_address[0])
+        now = time.monotonic()
+        timestamps = [item for item in RATE_WINDOW.get(key, []) if now - item < 60]
+        if len(timestamps) >= RATE_LIMIT:
+            self.send_json(429, {"error": "rate limit"})
+            return
+        timestamps.append(now)
+        RATE_WINDOW[key] = timestamps
+
         length = min(int(self.headers.get("Content-Length", "0")), 64 * 1024)
         try:
             body = json.loads(self.rfile.read(length).decode("utf-8"))
@@ -90,7 +110,7 @@ class Handler(BaseHTTPRequestHandler):
                     clean["report_type"],
                     clean["message"],
                     clean["stack"],
-                    self.client_address[0],
+                    "[hidden]",
                 ),
             )
         self.send_json(201, {"id": cursor.lastrowid, "status": "stored"})
