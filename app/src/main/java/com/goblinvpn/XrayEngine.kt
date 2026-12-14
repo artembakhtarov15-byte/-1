@@ -5,51 +5,33 @@ import libv2ray.CoreCallbackHandler
 import libv2ray.CoreController
 import libv2ray.Libv2ray
 import go.Seq
-import android.util.Log
 import java.util.concurrent.atomic.AtomicBoolean
 
 object XrayEngine {
-    private const val TAG = "XrayEngine"
     private var controller: CoreController? = null
     private val initialized = AtomicBoolean(false)
-    @Volatile var lastError: String = ""
 
     val isRunning: Boolean
         get() = controller?.isRunning == true
 
     fun start(context: Context, configJson: String, tunFd: Int): Boolean {
         stop()
-        lastError = ""
         return try {
             initialize(context)
             val callback = object : CoreCallbackHandler {
-                override fun startup(): Long {
-                    Log.i(TAG, "Xray core started")
-                    return 0
-                }
-                override fun shutdown(): Long {
-                    Log.i(TAG, "Xray core stopped")
-                    return 0
-                }
-                override fun onEmitStatus(status: Long, message: String?): Long {
-                    Log.i(TAG, "Xray status $status: $message")
-                    return 0
-                }
+                override fun startup(): Long = 0
+                override fun shutdown(): Long = 0
+                override fun onEmitStatus(status: Long, message: String?): Long = 0
             }
             val nextController = Libv2ray.newCoreController(callback)
             nextController.startLoop(configJson, tunFd)
             if (!nextController.isRunning) {
-                lastError = "Ядро Xray не запустилось"
-                Log.e(TAG, lastError)
                 false
             } else {
                 controller = nextController
                 true
             }
-        } catch (error: Throwable) {
-            lastError = error.message?.take(200)?.ifBlank { error.javaClass.simpleName }
-                ?: error.javaClass.simpleName
-            Log.e(TAG, "Xray start failed: $lastError", error)
+        } catch (_: Exception) {
             false
         }
     }
@@ -60,7 +42,6 @@ object XrayEngine {
         if (existing?.isRunning == true) {
             runCatching { existing.stopLoop() }
         }
-
     }
 
     fun version(): String =

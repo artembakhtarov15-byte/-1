@@ -24,10 +24,6 @@ import okhttp3.Request
 import java.net.URLDecoder
 import java.util.concurrent.Executors
 import android.util.Base64
-import android.content.BroadcastReceiver
-import android.content.Context
-import android.content.IntentFilter
-import android.os.Build
 
 class MainActivity : AppCompatActivity() {
     private lateinit var profileStore: ProfileStore
@@ -36,19 +32,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var vlessInput: EditText
     private val ioExecutor = Executors.newSingleThreadExecutor()
     private val httpClient = OkHttpClient()
-    private val vpnStatusReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) {
-            val connected = intent?.getBooleanExtra(GoblinVpnService.EXTRA_CONNECTED, false) == true
-            val message = intent?.getStringExtra(GoblinVpnService.EXTRA_STATUS)
-            if (connected) {
-                statusText.text = "Подключено"
-                findViewById<Button>(R.id.connectButton).text = "Отключить"
-            } else {
-                statusText.text = message?.takeIf { it != "Отсоединён" } ?: "Отсоединён"
-                findViewById<Button>(R.id.connectButton).text = "Подключить"
-            }
-        }
-    }
 
     private val vpnPermission = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -132,18 +115,6 @@ class MainActivity : AppCompatActivity() {
 
         refreshProfiles()
         refreshStatus()
-        val filter = IntentFilter(GoblinVpnService.ACTION_STATUS)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            registerReceiver(vpnStatusReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
-        } else {
-            registerReceiver(vpnStatusReceiver, filter)
-        }
-    }
-
-    override fun onDestroy() {
-        runCatching { unregisterReceiver(vpnStatusReceiver) }
-        ioExecutor.shutdown()
-        super.onDestroy()
     }
 
     private fun importProfile(value: String) {

@@ -63,7 +63,7 @@ data class VlessProfile(
             val name = json.optString("ps").takeIf { it.isNotBlank() } ?: "$host:$port"
             val params = mutableMapOf(
                 "security" to json.optString("tls").ifBlank { "none" },
-                "type" to json.optString("net").ifBlank { "tcp" },
+                "network" to json.optString("net").ifBlank { "tcp" },
                 "path" to json.optString("path").ifBlank { "/" },
                 "host" to json.optString("host").ifBlank { host },
                 "sni" to json.optString("sni").ifBlank { json.optString("host").ifBlank { host } },

@@ -8,7 +8,6 @@ import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import androidx.core.app.NotificationCompat
-import android.util.Log
 
 class GoblinVpnService : VpnService() {
     private var tunInterface: ParcelFileDescriptor? = null
@@ -50,19 +49,10 @@ class GoblinVpnService : VpnService() {
             return START_NOT_STICKY
         }
 
-        val config = try {
-            XrayConfigBuilder.build(profile)
-        } catch (error: Exception) {
-            Log.e("GoblinVpnService", "Config build failed", error)
-            broadcastStatus(false, error.message ?: "Профиль не поддерживается")
-            stop()
-            return START_NOT_STICKY
-        }
+        val config = XrayConfigBuilder.build(profile)
         if (!XrayEngine.start(applicationContext, config, fd)) {
-            broadcastStatus(false, XrayEngine.lastError)
             stop()
         } else {
-            broadcastStatus(true, "Подключено")
             val notificationManager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
             notificationManager.notify(NOTIFICATION_ID, createNotification("Подключено"))
         }
@@ -73,18 +63,8 @@ class GoblinVpnService : VpnService() {
         XrayEngine.stop()
         tunInterface?.close()
         tunInterface = null
-        broadcastStatus(false, "Отсоединён")
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
-    }
-
-    private fun broadcastStatus(connected: Boolean, message: String) {
-        sendBroadcast(
-            Intent(ACTION_STATUS)
-                .setPackage(packageName)
-                .putExtra(EXTRA_CONNECTED, connected)
-                .putExtra(EXTRA_STATUS, message)
-        )
     }
 
     override fun onDestroy() {
@@ -114,9 +94,6 @@ class GoblinVpnService : VpnService() {
     companion object {
         const val EXTRA_PROFILE = "profile"
         const val ACTION_STOP = "com.goblinvpn.ACTION_STOP"
-        const val ACTION_STATUS = "com.goblinvpn.ACTION_STATUS"
-        const val EXTRA_CONNECTED = "connected"
-        const val EXTRA_STATUS = "status"
         private const val NOTIFICATION_ID = 1
     }
 }
