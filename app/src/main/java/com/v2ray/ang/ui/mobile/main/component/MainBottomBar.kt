@@ -115,7 +115,7 @@ fun MainBottomBar(
                         .matchParentSize()
                         .shadow(elevation = 3.dp, shape = CircleShape)
                         .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                        .background(Color(0xEE071A2D))
                         .clickable(onClick = { onAction(MainAction.TestCurrentServer) })
                 )
                 CompositionLocalProvider(LocalLayoutDirection provides textLayoutDirection) {
@@ -169,9 +169,8 @@ fun MainBottomBar(
                         .padding(end = knobInset)
                         .size(KNOB_SIZE),
                     shape = CircleShape,
-                    containerColor = if (isRunning) colorFabActive
-                    else if (isDarkTheme) colorFabInactiveDark
-                    else colorFabInactiveLight
+                    containerColor = if (isRunning) Color(0xFF9AFF5A)
+                    else Color(0xFF1B8A6B)
                 ) {
                     Icon(
                         painter = if (isRunning) painterResource(R.drawable.ic_stop_24dp)

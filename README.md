@@ -1,6 +1,6 @@
 # Goblin VPN
 
-**Версия:** `1.0.1`
+**Версия:** `1.1.0`
 
 Goblin VPN основан на открытом проекте
 [v2rayNG](https://github.com/2dust/v2rayNG), лицензия GNU GPL-3.0.
