@@ -54,6 +54,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.Manifest
 import androidx.core.content.ContextCompat
+import androidx.appcompat.app.AppCompatDelegate
 
 class MainActivity : AppCompatActivity() {
     private lateinit var profileStore: ProfileStore
@@ -188,6 +189,13 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: android.os.Bundle?) {
         super.onCreate(savedInstanceState)
+        val theme = getSharedPreferences("goblin_settings", MODE_PRIVATE)
+            .getString("theme", "Зелёная")
+        AppCompatDelegate.setDefaultNightMode(
+            if (theme == "Светлая") AppCompatDelegate.MODE_NIGHT_NO
+            else if (theme == "Авто") AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM
+            else AppCompatDelegate.MODE_NIGHT_YES
+        )
         setContentView(R.layout.activity_main)
         CrashReporter.install(applicationContext)
         if (!CrashReporter.consentEnabled(this) &&
@@ -199,6 +207,7 @@ class MainActivity : AppCompatActivity() {
         profileStore = ProfileStore(this)
         profileSpinner = findViewById(R.id.profileSpinner)
         statusText = findViewById(R.id.statusText)
+        handleIncyIntent(intent)
 
         findViewById<Button>(R.id.profileManagerButton).setOnClickListener { showProfileManager() }
         findViewById<Button>(R.id.subscriptionManagerButton).setOnClickListener { showSubscriptionManager() }
@@ -211,7 +220,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         findViewById<Button>(R.id.settingsButton).setOnClickListener {
-            showSettings()
+            startActivity(Intent(this, com.goblinvpn.settings.SettingsActivity::class.java))
         }
         findViewById<Button>(R.id.pingButton).setOnClickListener {
             checkVpnPing()
@@ -247,6 +256,50 @@ class MainActivity : AppCompatActivity() {
         runCatching { unregisterReceiver(downloadReceiver) }
         ioExecutor.shutdown()
         super.onDestroy()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleIncyIntent(intent)
+    }
+
+    private fun handleIncyIntent(intent: Intent?) {
+        val uri = intent?.data ?: return
+        val command = uri.host?.lowercase(Locale.US)
+            ?: uri.pathSegments.firstOrNull()?.lowercase(Locale.US)
+            ?: return
+        when (command) {
+            "connect", "open" -> if (!XrayEngine.isRunning) requestVpnPermission()
+            "disconnect", "dose" -> if (XrayEngine.isRunning) stopVpn()
+            "toggle" -> if (XrayEngine.isRunning) stopVpn() else requestVpnPermission()
+            "add", "import" -> {
+                val payload = uri.pathSegments.drop(1).joinToString("/")
+                val raw = if (command == "import") {
+                    runCatching {
+                        String(Base64.decode(payload, Base64.URL_SAFE or Base64.NO_WRAP), Charsets.UTF_8)
+                    }.getOrElse { "" }
+                } else {
+                    runCatching { URLDecoder.decode(payload, Charsets.UTF_8.name()) }.getOrElse { payload }
+                }
+                raw.lineSequence().map(String::trim).filter(String::isNotBlank).forEach {
+                    VlessProfile.parse(it)?.let(profileStore::add)
+                }
+                refreshProfiles()
+                Toast.makeText(this, "Конфигурация импортирована", Toast.LENGTH_LONG).show()
+            }
+            "routing" -> {
+                val action = uri.pathSegments.getOrNull(0)
+                val payload = uri.pathSegments.drop(1).joinToString("/")
+                val decoded = runCatching {
+                    String(Base64.decode(payload, Base64.URL_SAFE or Base64.NO_WRAP), Charsets.UTF_8)
+                }.getOrElse { payload }
+                if (action == "onadd" && !XrayEngine.isRunning) requestVpnPermission()
+                getSharedPreferences("goblin_app", MODE_PRIVATE).edit()
+                    .putString("pending_routing_import", decoded)
+                    .apply()
+                Toast.makeText(this, "Маршруты получены", Toast.LENGTH_SHORT).show()
+            }
+        }
     }
 
     private fun importProfile(value: String) {
