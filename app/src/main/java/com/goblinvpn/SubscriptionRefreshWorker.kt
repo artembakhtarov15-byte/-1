@@ -36,7 +36,7 @@ class SubscriptionRefreshWorker(
         if (profiles.isEmpty()) return@withContext Result.success()
 
         val store = ProfileStore(applicationContext)
-        profiles.forEach(store::add)
+        store.replaceSubscription(url, profiles)
         Result.success()
     }
 }

@@ -171,82 +171,35 @@
                 android:orientation="horizontal">
 
                 <Button
-                    android:id="@+id/scanButton"
+                    android:id="@+id/profileManagerButton"
                     android:layout_width="0dp"
                     android:layout_height="52dp"
                     android:layout_weight="1"
                     android:layout_marginEnd="6dp"
                     android:background="@drawable/secondary_card"
-                    android:text="QR камерой"
+                    android:text="Профили"
                     android:textAllCaps="false"
                     android:textColor="#FFFFFF" />
 
                 <Button
-                    android:id="@+id/scanFileButton"
+                    android:id="@+id/subscriptionManagerButton"
                     android:layout_width="0dp"
                     android:layout_height="52dp"
                     android:layout_weight="1"
                     android:layout_marginStart="6dp"
                     android:background="@drawable/secondary_card"
-                    android:text="QR из файла"
+                    android:text="Подписки"
                     android:textAllCaps="false"
                     android:textColor="#FFFFFF" />
             </LinearLayout>
 
-            <EditText
-                android:id="@+id/vlessInput"
-                android:layout_width="match_parent"
-                android:layout_height="52dp"
-                android:layout_marginTop="12dp"
-                android:background="@drawable/input_card"
-                android:hint="VLESS, VMess, Trojan или SS ссылка"
-                android:inputType="textUri"
-                android:paddingStart="14dp"
-                android:paddingEnd="14dp"
-                android:textColor="#FFFFFF"
-                android:textColorHint="#8A958A" />
-
             <Button
-                android:id="@+id/importButton"
-                android:layout_width="match_parent"
-                android:layout_height="52dp"
-                android:layout_marginTop="8dp"
-                android:background="@drawable/primary_card"
-                android:text="Импортировать профиль"
-                android:textAllCaps="false"
-                android:textColor="#111511"
-                android:textStyle="bold" />
-
-            <EditText
-                android:id="@+id/subscriptionInput"
-                android:layout_width="match_parent"
-                android:layout_height="52dp"
-                android:layout_marginTop="12dp"
-                android:background="@drawable/input_card"
-                android:hint="URL подписки"
-                android:inputType="textUri"
-                android:paddingStart="14dp"
-                android:paddingEnd="14dp"
-                android:textColor="#FFFFFF"
-                android:textColorHint="#8A958A" />
-
-            <Button
-                android:id="@+id/subscriptionButton"
+                android:id="@+id/importLinkButton"
                 android:layout_width="match_parent"
                 android:layout_height="52dp"
                 android:layout_marginTop="8dp"
                 android:background="@drawable/secondary_card"
-                android:text="Импортировать подписку"
-                android:textAllCaps="false"
-                android:textColor="#FFFFFF" />
-
-            <Button
-                android:id="@+id/refreshSubscriptionButton"
-                android:layout_width="match_parent"
-                android:layout_height="48dp"
-                android:layout_marginTop="8dp"
-                android:background="@drawable/secondary_card"
-                android:text="Обновить сохранённую подписку"
+                android:text="Вставить ссылку или QR"
                 android:textAllCaps="false"
                 android:textColor="#FFFFFF" />
 
