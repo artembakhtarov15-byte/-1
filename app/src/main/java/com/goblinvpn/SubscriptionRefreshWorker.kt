@@ -27,8 +27,10 @@ class SubscriptionRefreshWorker(
         if (!response.isSuccessful) return@withContext Result.retry()
 
         val decoded = runCatching {
-            String(Base64.decode(body.trim(), Base64.DEFAULT), Charsets.UTF_8)
+            val normalized = body.trim().replace('-', '+').replace('_', '/')
+            String(Base64.decode(normalized, Base64.DEFAULT), Charsets.UTF_8)
         }.getOrDefault(body)
+        val servers = SubscriptionParser.decodeAndParse(decoded)
         val profiles = decoded.lines()
             .map { it.trim() }
             .filter { it.isNotEmpty() }
@@ -37,6 +39,29 @@ class SubscriptionRefreshWorker(
 
         val store = ProfileStore(applicationContext)
         profiles.forEach(store::add)
+
+        val existingSubscriptions = SubscriptionStore.load(applicationContext)
+        val existing = existingSubscriptions.firstOrNull { it.url == url }
+        val activeUri = applicationContext
+            .getSharedPreferences("goblin_app", Context.MODE_PRIVATE)
+            .getString("selected_profile_uri", "")
+            .orEmpty()
+        val activeServerId = servers.firstOrNull { it.rawConfig == activeUri }?.id
+            ?: existing?.activeServerId?.takeIf { id -> servers.any { it.id == id } }
+            ?: servers.firstOrNull()?.id
+        if (servers.isNotEmpty()) {
+            val updated = SubscriptionProfile(
+                id = existing?.id ?: java.util.UUID.nameUUIDFromBytes(url.toByteArray()).toString(),
+                name = existing?.name ?: "Подписка",
+                url = url,
+                servers = servers,
+                activeServerId = activeServerId,
+                expiresAt = existing?.expiresAt,
+                autoUpdateHours = existing?.autoUpdateHours
+            )
+            SubscriptionStore.save(applicationContext,
+                existingSubscriptions.filterNot { it.id == updated.id } + updated)
+        }
         Result.success()
     }
 }

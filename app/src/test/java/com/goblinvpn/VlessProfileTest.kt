@@ -45,6 +45,21 @@ class VlessProfileTest {
     }
 
     @Test
+    fun parsesSubscriptionBase64Servers() {
+        val payload = listOf(
+            "vless://550e8400-e29b-41d4-a716-446655440000@fr.example.com:443?security=tls&type=ws&sni=fr.example.com#France%20%F0%9F%94%A5",
+            "hysteria2://password@us.example.com:8443?security=tls&sni=us.example.com#USA%20Auto"
+        ).joinToString("\n")
+        val encoded = java.util.Base64.getEncoder().encodeToString(payload.toByteArray(Charsets.UTF_8))
+
+        val servers = SubscriptionParser.decodeAndParse(encoded)
+
+        assertEquals(2, servers.size)
+        assertTrue(servers.any { it.flag == "🇫🇷" || it.countryCode == "FR" })
+        assertTrue(servers.any { it.protocolLabel.contains("HYSTERIA") })
+    }
+
+    @Test
     fun translatesInvalidTunFdError() {
         val message = XrayEngine.userMessage("invalid xray.tun.fd: bad file descriptor")
         assertTrue(message.contains("TUN-интерфейс"))

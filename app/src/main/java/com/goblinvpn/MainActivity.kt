@@ -234,7 +234,25 @@ class MainActivity : AppCompatActivity() {
                     onPing = ::checkVpnPing,
                     onRefreshSubscription = ::refreshSavedSubscription,
                     onSelectProfile = mainViewModel::selectProfile,
+                    onToggleSubscription = mainViewModel::toggleSubscriptionExpand,
+                    onCollapseSubscriptions = mainViewModel::collapseAllSubscriptions,
+                    onSelectServer = { profileId, serverId ->
+                        mainViewModel.selectServer(profileId, serverId)
+                        val server = mainViewModel.uiState.value.subscriptionProfiles
+                            .firstOrNull { it.id == profileId }
+                            ?.servers
+                            ?.firstOrNull { it.id == serverId }
+                        if (server != null) {
+                            if (XrayEngine.isRunning) stopVpn()
+                            uiHandler.postDelayed({ startSelectedServer(server.rawConfig) }, 300)
+                        }
+                    },
                     onDeleteProfile = ::deleteSelectedProfile,
+                    onUpdateNow = {
+                        mainViewModel.dismissUpdate()
+                        checkAndDownloadUpdate()
+                    },
+                    onDismissUpdate = mainViewModel::dismissUpdate,
                     onResetProfile = {
                         getSharedPreferences("goblin_app", MODE_PRIVATE).edit()
                             .remove("selected_profile_uri")
@@ -258,6 +276,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         profileStore = ProfileStore(this)
+        mainViewModel.checkForUpdate()
         handleSettingsAction(intent.action)
 
         refreshProfiles()
@@ -428,7 +447,7 @@ class MainActivity : AppCompatActivity() {
     private fun handleSettingsAction(action: String?) {
         when (action) {
             ACTION_OPEN_SUPPORT -> showSupport()
-            ACTION_CHECK_UPDATES -> checkAndDownloadUpdate()
+            ACTION_CHECK_UPDATES -> mainViewModel.checkForUpdate(true)
         }
     }
 
@@ -500,6 +519,9 @@ class MainActivity : AppCompatActivity() {
                 val decoded = runCatching {
                     String(Base64.decode(body.trim(), Base64.DEFAULT), Charsets.UTF_8)
                 }.getOrDefault(body)
+                val subscriptionName = getSharedPreferences("goblin_app", MODE_PRIVATE)
+                    .getString("subscription_name", "Подписка") ?: "Подписка"
+                val importedCount = mainViewModel.importSubscription(subscriptionName, trimmed, decoded)
                 val links = decoded.lines()
                     .map { it.trim() }
                     .filter { it.isNotEmpty() }
@@ -512,7 +534,7 @@ class MainActivity : AppCompatActivity() {
                         Toast.makeText(this, "В подписке не найдено поддерживаемых профилей", Toast.LENGTH_LONG).show()
                     } else {
                         findViewById<EditText>(R.id.subscriptionInput).text.clear()
-                        Toast.makeText(this, "Импортировано профилей: ${links.size}", Toast.LENGTH_LONG).show()
+                        Toast.makeText(this, "Импортировано профилей: ${if (importedCount > 0) importedCount else links.size}", Toast.LENGTH_LONG).show()
                     }
                 }
             } catch (error: Exception) {
@@ -1133,6 +1155,17 @@ class MainActivity : AppCompatActivity() {
                 Toast.makeText(this, "Профиль удалён", Toast.LENGTH_SHORT).show()
             }
             .show()
+    }
+
+    private fun startSelectedServer(rawConfig: String) {
+        val profile = VlessProfile.parse(rawConfig) ?: return
+        mainViewModel.importProfile(rawConfig)
+        val intent = Intent(this, GoblinVpnService::class.java)
+            .putExtra(GoblinVpnService.EXTRA_PROFILE, profile.rawUri)
+        if (VpnService.prepare(this) == null) {
+            startService(intent)
+            mainViewModel.setVpnStatus(false, "Подключение...")
+        }
     }
 
     private fun refreshSavedSubscription() {

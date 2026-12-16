@@ -1,5 +1,6 @@
 package com.goblinvpn
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -19,11 +20,14 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
@@ -31,6 +35,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -84,11 +89,16 @@ fun HomeScreen(
     onOpenSettings: () -> Unit,
     onOpenAdd: () -> Unit,
     onToggleVpn: () -> Unit,
+    onUpdateNow: () -> Unit,
+    onDismissUpdate: () -> Unit,
     onClipboardImport: () -> Unit,
     onScanQr: () -> Unit,
     onPing: () -> Unit,
     onRefreshSubscription: () -> Unit,
     onSelectProfile: (String) -> Unit,
+    onToggleSubscription: (String) -> Unit,
+    onCollapseSubscriptions: () -> Unit,
+    onSelectServer: (String, String) -> Unit,
     onDeleteProfile: () -> Unit,
     onResetProfile: () -> Unit,
     onEditProfile: (String) -> Unit
@@ -188,6 +198,9 @@ fun HomeScreen(
                     onDetailsExpanded = { detailsExpanded = it },
                     onProfileMenuExpanded = { profileMenuExpanded = it },
                     onSelectProfile = onSelectProfile,
+                    onToggleSubscription = onToggleSubscription,
+                    onCollapseSubscriptions = onCollapseSubscriptions,
+                    onSelectServer = onSelectServer,
                     onPing = onPing,
                     onRefreshSubscription = onRefreshSubscription,
                     onDeleteProfile = onDeleteProfile,
@@ -216,6 +229,22 @@ fun HomeScreen(
                 }
 
                 Spacer(modifier = Modifier.height(if (compact) 10.dp else 18.dp))
+            }
+
+            if (state.updateAvailable) {
+                AlertDialog(
+                    onDismissRequest = onDismissUpdate,
+                    title = { Text("Доступна новая версия") },
+                    text = {
+                        Text("Goblin VPN ${state.updateTag} готова к установке. Скачать и обновить приложение прямо сейчас?")
+                    },
+                    confirmButton = {
+                        TextButton(onClick = onUpdateNow) { Text("Обновить") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = onDismissUpdate) { Text("Позже") }
+                    }
+                )
             }
 
             if (addDialogExpanded) {
@@ -315,12 +344,20 @@ private fun ProfileCard(
     onSelectProfile: (String) -> Unit,
     onPing: () -> Unit,
     onRefreshSubscription: () -> Unit,
+    onToggleSubscription: (String) -> Unit,
+    onCollapseSubscriptions: () -> Unit,
+    onSelectServer: (String, String) -> Unit,
     onDeleteProfile: () -> Unit,
     onResetProfile: () -> Unit,
     onEditProfile: (String) -> Unit
 ) {
     val profile = state.profiles.firstOrNull { it.rawUri == state.selectedUri }
         ?: state.profiles.firstOrNull()
+    val subscription = state.subscriptionProfiles.firstOrNull { sub ->
+        sub.servers.any { it.rawConfig == state.selectedUri }
+    } ?: state.subscriptionProfiles.firstOrNull()
+    val subscriptionExpanded = subscription != null &&
+        state.expandedSubscriptionIds.contains(subscription.id)
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(24.dp),
@@ -333,9 +370,15 @@ private fun ProfileCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = if (detailsExpanded) "⌄" else "›",
+                    text = if (subscriptionExpanded) "⌄" else "›",
                     modifier = Modifier
-                        .clickable { onDetailsExpanded(!detailsExpanded) }
+                        .clickable {
+                            if (subscription != null) {
+                                onToggleSubscription(subscription.id)
+                            } else {
+                                onDetailsExpanded(!detailsExpanded)
+                            }
+                        }
                         .padding(end = 8.dp),
                     color = Color(0xFFBFD0C1),
                     fontSize = 20.sp
@@ -344,7 +387,7 @@ private fun ProfileCard(
                 Spacer(modifier = Modifier.width(7.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = profile?.name ?: "Нет профиля",
+                        text = subscription?.name ?: profile?.name ?: "Нет профиля",
                         color = Color(0xFFF2F6F2),
                         fontWeight = FontWeight.Bold,
                         fontSize = 14.sp,
@@ -353,7 +396,11 @@ private fun ProfileCard(
                     )
                     if (!compact) {
                         Text(
-                            text = profile?.let { "${it.host}:${it.port}" } ?: "Импортируйте сервер или подписку",
+                            text = subscription?.let { sub ->
+                                sub.servers.firstOrNull { it.id == sub.activeServerId }
+                                    ?.let { "Активен: ${it.host}:${it.port}" }
+                                    ?: "${sub.servers.size} серверов"
+                            } ?: profile?.let { "${it.host}:${it.port}" } ?: "Импортируйте сервер или подписку",
                             color = Color(0xFF96A89A),
                             fontSize = 11.sp,
                             maxLines = 1,
@@ -427,6 +474,63 @@ private fun ProfileCard(
                     )
                 }
             }
+
+            AnimatedVisibility(visible = subscriptionExpanded) {
+                if (subscription != null) {
+                    Column {
+                        HorizontalDivider(color = Color(0xFF263A2C))
+                        LazyColumn(modifier = Modifier.heightIn(max = 300.dp)) {
+                            items(subscription.servers, key = { it.id }) { server ->
+                                ServerRow(
+                                    server = server,
+                                    selected = server.id == subscription.activeServerId,
+                                    onClick = { onSelectServer(subscription.id, server.id) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ServerRow(server: ServerItem, selected: Boolean, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .background(if (selected) Color(0xFF1E3A28) else Color.Transparent)
+            .padding(horizontal = 12.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(server.flag ?: "🌐", fontSize = 21.sp)
+        Spacer(modifier = Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = server.name,
+                color = Color(0xFFF2F6F2),
+                fontWeight = FontWeight.Bold,
+                fontSize = 14.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = server.protocolLabel,
+                color = Color(0xFF8FA898),
+                fontSize = 11.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (server.pingMs != null) {
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("${server.pingMs} ms", color = Color(0xFFB6C9BA), fontSize = 10.sp)
+        }
+        if (selected) {
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("✓", color = Color(0xFF7CE38B), fontSize = 18.sp, fontWeight = FontWeight.Bold)
         }
     }
 }

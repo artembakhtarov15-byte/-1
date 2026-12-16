@@ -85,8 +85,11 @@ class UpdateCheckWorker(
             return
         }
 
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val intent = Intent(applicationContext, MainActivity::class.java).apply {
+            action = MainActivity.ACTION_CHECK_UPDATES
+            putExtra("update_tag", tag)
+            putExtra("update_url", url)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         }
         val pendingIntent = PendingIntent.getActivity(
             applicationContext,
