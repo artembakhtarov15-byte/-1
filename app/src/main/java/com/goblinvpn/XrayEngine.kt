@@ -19,7 +19,7 @@ object XrayEngine {
     val isRunning: Boolean
         get() = controller?.isRunning == true
 
-    fun start(context: Context, configJson: String, tunFd: Int): Boolean {
+    fun start(context: Context, configJson: String, tunFd: Int, socksPort: Int = 10808): Boolean {
         stop()
         lastError = ""
         return try {
@@ -45,7 +45,7 @@ object XrayEngine {
                 Log.e(TAG, lastError)
                 CrashReporter.send(context, "xray_socks_failed", lastError)
                 false
-            } else if (!waitForSocks()) {
+            } else if (!waitForSocks(port = socksPort)) {
                 Log.e(TAG, lastError)
                 CrashReporter.send(context, "xray_socks_failed", lastError)
                 false
@@ -73,19 +73,19 @@ object XrayEngine {
     fun trafficStats(): String =
         runCatching { controller?.queryAllOutboundTrafficStats() ?: "" }.getOrDefault("")
 
-    fun waitForSocks(timeoutMs: Long = 8000): Boolean {
+    fun waitForSocks(timeoutMs: Long = 8000, port: Int = 10808): Boolean {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
             val ready = runCatching {
                 Socket().use { socket ->
-                    socket.connect(InetSocketAddress("127.0.0.1", 10808), 500)
+                    socket.connect(InetSocketAddress("127.0.0.1", port), 500)
                     true
                 }
             }.getOrDefault(false)
             if (ready) return true
             Thread.sleep(250)
         }
-        lastError = "SOCKS-порт 10808 не стал доступен"
+        lastError = "SOCKS-порт $port не стал доступен"
         return false
     }
 

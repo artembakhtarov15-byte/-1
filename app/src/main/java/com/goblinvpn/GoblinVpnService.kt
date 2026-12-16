@@ -1,22 +1,47 @@
 package com.goblinvpn
 
 import android.content.Intent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.net.VpnService
+import android.net.IpPrefix
 import android.os.ParcelFileDescriptor
+import android.os.Build
+import android.os.PowerManager
 import android.util.Log
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import androidx.core.content.ContextCompat
 
 class GoblinVpnService : VpnService() {
     private var tunInterface: ParcelFileDescriptor? = null
     private var tunnelStarted = false
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var wakeLock: PowerManager.WakeLock? = null
     private lateinit var sessionHistory: SessionHistory
+    private val screenOffReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == Intent.ACTION_SCREEN_OFF &&
+                getSharedPreferences("goblin_app", MODE_PRIVATE)
+                    .getBoolean("disconnect_on_lock", false)
+            ) {
+                stop()
+            }
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
+        ContextCompat.registerReceiver(
+            this,
+            screenOffReceiver,
+            IntentFilter(Intent.ACTION_SCREEN_OFF),
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
         sessionHistory = SessionHistory(applicationContext)
         val manager = getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager
         val callback = object : ConnectivityManager.NetworkCallback() {
@@ -69,22 +94,93 @@ class GoblinVpnService : VpnService() {
 
         tunInterface?.close()
         val prefs = getSharedPreferences("goblin_app", MODE_PRIVATE)
+        val socksPort = prefs.getInt("socks_port", 10808).coerceIn(1024, 65535)
+        val socksAuthEnabled = prefs.getBoolean("socks_auth_enabled", true)
+        val hotspotAccess = prefs.getBoolean("hotspot_access", false)
+        val socksUsername = prefs.getString("socks_username", "").orEmpty()
+        val socksPassword = prefs.getString("socks_password", "").orEmpty()
+        if (hotspotAccess && !socksAuthEnabled) {
+            broadcastStatus(false, "Включите авторизацию SOCKS5 для доступа через хотспот")
+            stop()
+            return START_NOT_STICKY
+        }
+        if (socksAuthEnabled && (socksUsername.isBlank() || socksPassword.isBlank())) {
+            broadcastStatus(false, "Укажите логин и пароль SOCKS5")
+            stop()
+            return START_NOT_STICKY
+        }
+        if (prefs.getBoolean("keep_awake", false)) {
+            val powerManager = getSystemService(POWER_SERVICE) as PowerManager
+            wakeLock = powerManager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "GoblinVpn:Tunnel").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        }
         val dnsPrimary = prefs.getString("dns_primary", "1.1.1.1") ?: "1.1.1.1"
         val dnsSecondary = prefs.getString("dns_secondary", "1.0.0.1") ?: "1.0.0.1"
         val blockIpv6 = prefs.getBoolean("block_ipv6", true)
+        val mtu = prefs.getString("tunnel_mtu", "Авто")?.toIntOrNull()?.coerceIn(576, 9000) ?: 1500
         val builder = Builder()
             .setSession("Goblin VPN")
-            .setMtu(1500)
+            .setMtu(mtu)
             .setBlocking(false)
             .addAddress("10.0.0.2", 32)
             .addRoute("0.0.0.0", 0)
             .addDnsServer(dnsPrimary)
             .addDnsServer(dnsSecondary)
-        if (!blockIpv6) builder.addRoute("::", 0)
+        if (!blockIpv6 || prefs.getString("tunnel_ip_type", "Авто") == "IPv6") {
+            builder.addRoute("::", 0)
+        }
 
-        val excluded = prefs.getStringSet("excluded_apps", emptySet()) ?: emptySet()
-        excluded.forEach { packageName ->
-            runCatching { builder.addDisallowedApplication(packageName) }
+        val excludedRoutes = buildList {
+            if (prefs.getBoolean("allow_lan", true) &&
+                !prefs.getBoolean("lan_via_proxy", false)
+            ) {
+                addAll(listOf("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7", "fe80::/10"))
+            }
+            if (prefs.getBoolean("routing_profiles_enabled", false)) {
+                addAll(
+                    prefs.getString("excluded_routes", "").orEmpty()
+                        .lineSequence()
+                        .filter(String::isNotBlank)
+                        .toList()
+                )
+            }
+        }.distinct()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            excludedRoutes.forEach { route ->
+                runCatching {
+                    val address = route.substringBefore("/")
+                    val prefixLength = route.substringAfter("/", "32").toInt()
+                    builder.excludeRoute(IpPrefix(java.net.InetAddress.getByName(address), prefixLength))
+                }
+                    .onFailure { Log.w("GoblinVpnService", "Invalid excluded route: $route", it) }
+            }
+        } else if (excludedRoutes.isNotEmpty()) {
+            Log.w("GoblinVpnService", "Route exclusions require Android 13 or newer")
+        }
+
+        if (prefs.getBoolean("app_proxy_enabled", false)) {
+            val selectedApps = prefs.getStringSet("proxied_apps", emptySet()).orEmpty()
+                .filter { it != packageName }
+            if (selectedApps.isEmpty()) {
+                broadcastStatus(false, "Выберите приложения для прокси")
+                stop()
+                return START_NOT_STICKY
+            }
+            try {
+                selectedApps.forEach { appPackage -> builder.addAllowedApplication(appPackage) }
+            } catch (error: PackageManager.NameNotFoundException) {
+                Log.e("GoblinVpnService", "Selected proxy app is unavailable", error)
+                broadcastStatus(false, "Выбранное приложение недоступно")
+                stop()
+                return START_NOT_STICKY
+            }
+        } else {
+            val excluded = prefs.getStringSet("excluded_apps", emptySet()) ?: emptySet()
+            excluded.forEach { appPackage ->
+                runCatching { builder.addDisallowedApplication(appPackage) }
+            }
         }
         tunInterface = builder.establish()
 
@@ -94,8 +190,22 @@ class GoblinVpnService : VpnService() {
             return START_NOT_STICKY
         }
 
+        val socksAddress = if (hotspotAccess) "0.0.0.0" else "127.0.0.1"
         val config = try {
-            XrayConfigBuilder.build(profile)
+            XrayConfigBuilder.build(
+                profile,
+                XrayRuntimeOptions(
+                    socksPort = socksPort,
+                    socksAuthEnabled = socksAuthEnabled,
+                    socksUsername = socksUsername,
+                    socksPassword = socksPassword,
+                    socksAddress = socksAddress,
+                    sniffing = prefs.getBoolean("sniffing", true),
+                    logLevel = prefs.getString("log_level", "warning")?.lowercase() ?: "warning",
+                    muxEnabled = prefs.getBoolean("mux", false),
+                    lanViaProxy = prefs.getBoolean("lan_via_proxy", false)
+                )
+            )
         } catch (error: Exception) {
             Log.e("GoblinVpnService", "Config build failed", error)
             CrashReporter.send(applicationContext, "vpn_config_failed", error.message ?: "Config build failed", error)
@@ -103,14 +213,21 @@ class GoblinVpnService : VpnService() {
             stop()
             return START_NOT_STICKY
         }
-        if (!XrayEngine.start(applicationContext, config, 0)) {
+        if (!XrayEngine.start(applicationContext, config, 0, socksPort)) {
             broadcastStatus(false, XrayEngine.lastError)
             stop()
         } else {
-            if (!XrayEngine.waitForSocks()) {
+            if (!XrayEngine.waitForSocks(port = socksPort)) {
                 broadcastStatus(false, XrayEngine.lastError)
                 stop()
-            } else if (Tun2SocksManager.start(applicationContext, fd, 10808)) {
+            } else if (Tun2SocksManager.start(
+                    applicationContext,
+                    fd,
+                    socksPort,
+                    if (socksAuthEnabled) socksUsername else null,
+                    if (socksAuthEnabled) socksPassword else null
+                )
+            ) {
                 tunnelStarted = true
                 sessionHistory.start(profile.name)
                 broadcastStatus(true, "Подключено")
@@ -139,6 +256,10 @@ class GoblinVpnService : VpnService() {
             }
         }
         networkCallback = null
+        wakeLock?.let { lock ->
+            if (lock.isHeld) lock.release()
+        }
+        wakeLock = null
         broadcastStatus(false, "Отсоединён")
         stopSelf()
     }
@@ -153,6 +274,7 @@ class GoblinVpnService : VpnService() {
     }
 
     override fun onDestroy() {
+        runCatching { unregisterReceiver(screenOffReceiver) }
         stop()
         super.onDestroy()
     }

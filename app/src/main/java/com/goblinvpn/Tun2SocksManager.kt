@@ -20,11 +20,22 @@ object Tun2SocksManager {
         }
     }
 
-    fun start(context: Context, tunFd: Int, socksPort: Int): Boolean {
+    fun start(
+        context: Context,
+        tunFd: Int,
+        socksPort: Int,
+        username: String? = null,
+        password: String? = null
+    ): Boolean {
         if (!nativeLoaded) return false
         if (started) stop()
 
         val configFile = File(context.cacheDir, "tun2socks.yml")
+        val authConfig = if (!username.isNullOrBlank() && !password.isNullOrBlank()) {
+            "  username: '${username.toYamlString()}'\n  password: '${password.toYamlString()}'"
+        } else {
+            ""
+        }
         val config = """
             misc:
               task-stack-size: 81920
@@ -35,6 +46,7 @@ object Tun2SocksManager {
               port: $socksPort
               address: '127.0.0.1'
               udp: 'udp'
+        $authConfig
         """.trimIndent()
         configFile.writeText(config)
 
@@ -62,4 +74,6 @@ object Tun2SocksManager {
     } catch (_: Exception) {
         Pair(0L, 0L)
     }
+
+    private fun String.toYamlString(): String = replace("'", "''")
 }

@@ -56,6 +56,11 @@ import android.Manifest
 import androidx.core.content.ContextCompat
 
 class MainActivity : AppCompatActivity() {
+    companion object {
+        const val ACTION_OPEN_SUPPORT = "com.goblinvpn.action.OPEN_SUPPORT"
+        const val ACTION_CHECK_UPDATES = "com.goblinvpn.action.CHECK_UPDATES"
+    }
+
     private lateinit var profileStore: ProfileStore
     private lateinit var profileSpinner: Spinner
     private lateinit var statusText: TextView
@@ -97,8 +102,18 @@ class MainActivity : AppCompatActivity() {
         override fun run() {
             if (XrayEngine.isRunning) {
                 val stats = XrayEngine.trafficStats()
+                val trafficText = if (stats.isBlank()) "Трафик: обновляется..." else "Трафик: $stats"
+                val memoryEnabled = getSharedPreferences("goblin_app", MODE_PRIVATE)
+                    .getBoolean("memory_monitoring", false)
+                val memoryText = if (memoryEnabled) {
+                    val runtime = Runtime.getRuntime()
+                    val usedMb = (runtime.totalMemory() - runtime.freeMemory()) / (1024 * 1024)
+                    "\nПамять: $usedMb МБ"
+                } else {
+                    ""
+                }
                 findViewById<TextView>(R.id.trafficText).text =
-                    if (stats.isBlank()) "Трафик: обновляется..." else "Трафик: $stats"
+                    trafficText + memoryText
             }
             uiHandler.postDelayed(this, 3000)
         }
@@ -243,9 +258,18 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.refreshSubscriptionButton).setOnClickListener {
             refreshSavedSubscription()
         }
+        handleSettingsAction(intent.action)
 
         refreshProfiles()
         refreshStatus()
+        handleIncomingIntent(intent)
+        if (savedInstanceState == null &&
+            intent.action == Intent.ACTION_MAIN &&
+            getSharedPreferences("goblin_app", MODE_PRIVATE).getBoolean("auto_connect", false) &&
+            !XrayEngine.isRunning
+        ) {
+            uiHandler.post { requestVpnPermission() }
+        }
         uiHandler.postDelayed(trafficTask, 3000)
         val filter = IntentFilter(GoblinVpnService.ACTION_STATUS)
         ContextCompat.registerReceiver(
@@ -261,6 +285,154 @@ class MainActivity : AppCompatActivity() {
             downloadFilter,
             ContextCompat.RECEIVER_NOT_EXPORTED
         )
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleSettingsAction(intent.action)
+        handleIncomingIntent(intent)
+    }
+
+    private fun handleIncomingIntent(intent: Intent) {
+        val uri = intent.data ?: return
+        if (!uri.scheme.equals("incy", ignoreCase = true)) return
+        val command = uri.host?.lowercase() ?: uri.pathSegments.firstOrNull()?.lowercase().orEmpty()
+        val segments = uri.pathSegments
+        when (command) {
+            "open" -> Unit
+            "connect" -> requestVpnPermission()
+            "disconnect", "dose" -> stopVpn()
+            "toggle" -> if (XrayEngine.isRunning) stopVpn() else requestVpnPermission()
+            "add" -> {
+                val value = uri.getQueryParameter("url")
+                    ?: segments.drop(1).joinToString("/")
+                importDeepLinkValue(value)
+            }
+            "import" -> {
+                val payload = uri.getQueryParameter("data") ?: segments.drop(1).firstOrNull().orEmpty()
+                importDeepLinkValue(decodeDeepLinkPayload(payload) ?: payload)
+            }
+            "routing" -> {
+                val operation = segments.getOrNull(1)?.lowercase()
+                val payload = segments.getOrNull(2).orEmpty()
+                val decoded = decodeDeepLinkPayload(payload)
+                if (decoded == null) {
+                    Toast.makeText(this, "Не удалось декодировать маршруты", Toast.LENGTH_LONG).show()
+                } else {
+                    importRoutingRules(decoded, applyNow = operation == "onadd")
+                }
+            }
+            else -> Toast.makeText(this, "Неизвестная команда incy://", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun importDeepLinkValue(value: String) {
+        val payload = value.trim()
+        if (payload.isBlank()) {
+            Toast.makeText(this, "Ссылка не содержит конфигурацию", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (payload.startsWith("{")) {
+            val result = runCatching {
+                val root = org.json.JSONObject(payload)
+                val imported = ProfileStore(this).importJson(payload)
+                if (root.has("settings") || root.has("routing") || root.has("serverMemory")) {
+                    restoreBackupSettings(this, payload)
+                }
+                imported to (
+                    (root.optJSONObject("settings")?.length() ?: 0) +
+                        (if (root.has("routing")) 1 else 0) +
+                        (if (root.has("serverMemory")) 1 else 0)
+                    )
+            }.getOrNull()
+            val imported = result?.first ?: 0
+            val settingsCount = result?.second ?: 0
+            if (imported > 0 || settingsCount > 0) {
+                refreshProfiles()
+                Toast.makeText(
+                    this,
+                    "Импортировано профилей: $imported, настроек: $settingsCount",
+                    Toast.LENGTH_LONG
+                ).show()
+            } else {
+                Toast.makeText(this, "В резервной копии не найдено данных", Toast.LENGTH_LONG).show()
+            }
+            return
+        }
+        val items = payload.lineSequence().map(String::trim).filter(String::isNotBlank).toList()
+        if (items.size == 1 && (items[0].startsWith("http://", true) || items[0].startsWith("https://", true))) {
+            importSubscription(items[0])
+            return
+        }
+        val profiles = items.mapNotNull { VlessProfile.parse(it) }
+        if (profiles.isEmpty()) {
+            Toast.makeText(this, "Не найдены поддерживаемые профили", Toast.LENGTH_LONG).show()
+            return
+        }
+        profiles.forEach {
+            profileStore.add(it)
+            profileStore.recordQr(it.rawUri)
+        }
+        refreshProfiles()
+        Toast.makeText(this, "Импортировано профилей: ${profiles.size}", Toast.LENGTH_LONG).show()
+    }
+
+    private fun importRoutingRules(payload: String, applyNow: Boolean) {
+        val routes = payload.lineSequence()
+            .flatMap { it.split(',', ';').asSequence() }
+            .map(String::trim)
+            .filter(String::isNotBlank)
+            .mapNotNull { range ->
+                normalizeCidrForRoute(range)
+            }
+            .distinct()
+            .toList()
+        if (routes.isEmpty()) {
+            Toast.makeText(this, "В сообщении нет корректных CIDR-маршрутов", Toast.LENGTH_LONG).show()
+            return
+        }
+        SettingsRepository(this).addExcludedRoutes(routes, applyNow)
+        Toast.makeText(
+            this,
+            if (applyNow) "Маршруты сохранены. Переподключите VPN для применения."
+            else "Маршруты добавлены",
+            Toast.LENGTH_LONG
+        ).show()
+    }
+
+    private fun decodeDeepLinkPayload(payload: String): String? {
+        if (payload.isBlank()) return null
+        val flags = android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING
+        val bytes = runCatching { android.util.Base64.decode(payload, flags) }
+            .recoverCatching { android.util.Base64.decode(payload, android.util.Base64.DEFAULT) }
+            .getOrNull() ?: return null
+        return String(bytes, Charsets.UTF_8).takeIf { it.isNotBlank() }
+    }
+
+    private fun normalizeCidrForRoute(value: String): String? {
+        val trimmed = value.trim()
+        val address = trimmed.substringBefore("/", "")
+        val prefix = trimmed.substringAfter("/", "").toIntOrNull()
+        if (address.isBlank() || prefix == null) return null
+        val maxPrefix = if (address.contains(":")) 128 else 32
+        if (prefix !in 0..maxPrefix) return null
+        val validAddress = if (address.contains(":")) {
+            runCatching { java.net.InetAddress.getByName(address).hostAddress != null }.getOrDefault(false)
+        } else {
+            address.split(".").size == 4 &&
+                address.split(".").all { part ->
+                    part.all(Char::isDigit) && part.toIntOrNull()?.let { it in 0..255 } == true
+                }
+        }
+        return if (validAddress) "$address/$prefix" else null
+    }
+
+    private fun handleSettingsAction(action: String?) {
+        when (action) {
+            ACTION_OPEN_SUPPORT -> showSupport()
+            ACTION_CHECK_UPDATES -> checkAndDownloadUpdate()
+        }
     }
 
     override fun onDestroy() {
@@ -387,31 +559,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showSettings() {
-        val prefs = getSharedPreferences("goblin_app", MODE_PRIVATE)
-        val lastCheck = prefs.getString("last_update_check", "Ещё не проверялось")
-        val published = prefs.getString("latest_release_published", "")
-        val releaseText = published?.takeIf { it.isNotBlank() }?.let { "Выпуск: $it" } ?: "Последний выпуск ещё не проверялся"
-        val currentVersion = try {
-            packageManager.getPackageInfo(packageName, 0).versionName ?: "неизвестно"
-        } catch (_: PackageManager.NameNotFoundException) {
-            "неизвестно"
-        }
-
-        MaterialAlertDialogBuilder(this)
-            .setTitle("Настройки")
-            .setMessage(
-                "Версия: $currentVersion\n" +
-                    "Последнее обновление: $lastCheck\n" +
-                    releaseText
-            )
-            .setNegativeButton("Закрыть", null)
-            .setNeutralButton("Техподдержка") { _, _ ->
-                showSupport()
-            }
-            .setPositiveButton("Проверить и обновить") { _, _ ->
-                checkAndDownloadUpdate()
-            }
-            .show()
+        startActivity(Intent(this, SettingsActivity::class.java))
     }
 
     private fun showSessionHistory() {

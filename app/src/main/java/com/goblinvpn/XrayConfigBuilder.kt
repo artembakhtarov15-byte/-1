@@ -2,8 +2,20 @@ package com.goblinvpn
 
 import com.google.gson.GsonBuilder
 
+data class XrayRuntimeOptions(
+    val socksPort: Int = 10808,
+    val socksAuthEnabled: Boolean = false,
+    val socksUsername: String = "",
+    val socksPassword: String = "",
+    val socksAddress: String = "127.0.0.1",
+    val sniffing: Boolean = true,
+    val logLevel: String = "warning",
+    val muxEnabled: Boolean = false,
+    val lanViaProxy: Boolean = false
+)
+
 object XrayConfigBuilder {
-    fun build(profile: VlessProfile): String {
+    fun build(profile: VlessProfile, options: XrayRuntimeOptions = XrayRuntimeOptions()): String {
         val params = profile.params
         val security = params["security"] ?: "none"
         val network = params["type"] ?: "tcp"
@@ -124,24 +136,46 @@ object XrayConfigBuilder {
             }
         }
         outbound["streamSettings"] = streamSettings
+        if (options.muxEnabled) {
+            outbound["mux"] = linkedMapOf("enabled" to true, "concurrency" to -1)
+        }
 
+        val socksSettings = linkedMapOf<String, Any>(
+            "auth" to if (options.socksAuthEnabled) "password" else "noauth",
+            "udp" to true
+        )
+        if (options.socksAuthEnabled) {
+            socksSettings["accounts"] = listOf(
+                linkedMapOf("user" to options.socksUsername, "pass" to options.socksPassword)
+            )
+        }
         val inbound = linkedMapOf<String, Any>(
             "tag" to "socks-in",
-            "listen" to "127.0.0.1",
-            "port" to 10808,
+            "listen" to options.socksAddress,
+            "port" to options.socksPort,
             "protocol" to "socks",
-            "settings" to linkedMapOf(
-                "auth" to "noauth",
-                "udp" to true
-            ),
+            "settings" to socksSettings,
             "sniffing" to linkedMapOf(
-                "enabled" to true,
+                "enabled" to options.sniffing,
                 "destOverride" to listOf("http", "tls", "quic")
             )
         )
 
+        val routingRules = mutableListOf<Map<String, Any>>()
+        if (!options.lanViaProxy) {
+            routingRules += linkedMapOf(
+                "type" to "field",
+                "ip" to listOf("10.0.0.0/8", "127.0.0.0/8", "192.168.0.0/16", "172.16.0.0/12"),
+                "outboundTag" to "direct"
+            )
+        }
+        routingRules += listOf(
+            linkedMapOf("type" to "field", "network" to "tcp", "outboundTag" to "proxy"),
+            linkedMapOf("type" to "field", "network" to "udp", "outboundTag" to "proxy")
+        )
+
         val config = linkedMapOf<String, Any>(
-            "log" to linkedMapOf("loglevel" to "warning"),
+            "log" to linkedMapOf("loglevel" to options.logLevel.lowercase()),
             "dns" to linkedMapOf(
                 "servers" to listOf("1.1.1.1", "8.8.8.8"),
                 "queryStrategy" to "UseIPv4"
@@ -153,11 +187,7 @@ object XrayConfigBuilder {
             ),
             "routing" to linkedMapOf(
                 "domainStrategy" to "IPIfNonMatch",
-                "rules" to listOf(
-                    linkedMapOf("type" to "field", "ip" to listOf("10.0.0.0/8", "127.0.0.0/8", "192.168.0.0/16", "172.16.0.0/12"), "outboundTag" to "direct"),
-                    linkedMapOf("type" to "field", "network" to "tcp", "outboundTag" to "proxy"),
-                    linkedMapOf("type" to "field", "network" to "udp", "outboundTag" to "proxy")
-                )
+                "rules" to routingRules
             )
         )
         return GsonBuilder().setPrettyPrinting().create().toJson(config)

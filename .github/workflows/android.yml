@@ -35,4 +35,5 @@ jobs:
           printf 'sdk.dir=%s\nndk.dir=%s/ndk/27.0.12077973\n' "$ANDROID_HOME" "$ANDROID_HOME" > local.properties
           chmod +x gradlew
           ./gradlew testDebugUnitTest lintDebug assembleRelease
-          sha256sum app/build/outputs/apk/release/app-release.apk > app/build/outputs/apk/release/app-release.apk.sha256
+          APK=$(find app/build/outputs/apk/release -name 'Goblin-VPN-*.apk' -print -quit)
+          sha256sum "$APK" > "$APK.sha256"

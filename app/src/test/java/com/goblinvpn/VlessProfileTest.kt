@@ -40,4 +40,30 @@ class VlessProfileTest {
     fun rejectsInvalidLink() {
         assertEquals(null, VlessProfile.parse("https://example.com"))
     }
+
+    @Test
+    fun buildsXrayConfigWithRuntimeOptions() {
+        val profile = VlessProfile.parse(
+            "vless://550e8400-e29b-41d4-a716-446655440000@example.com:443" +
+                "?security=tls&encryption=none&type=tcp&sni=example.com#Server"
+        )!!
+
+        val config = XrayConfigBuilder.build(
+            profile,
+            XrayRuntimeOptions(
+                socksPort = 20808,
+                socksAuthEnabled = true,
+                socksUsername = "incy_test",
+                socksPassword = "secret",
+                sniffing = false,
+                muxEnabled = true
+            )
+        )
+
+        assertTrue(config.contains("\"port\": 20808"))
+        assertTrue(config.contains("\"auth\": \"password\""))
+        assertTrue(config.contains("\"user\": \"incy_test\""))
+        assertTrue(config.contains("\"enabled\": false"))
+        assertTrue(config.contains("\"enabled\": true"))
+    }
 }
