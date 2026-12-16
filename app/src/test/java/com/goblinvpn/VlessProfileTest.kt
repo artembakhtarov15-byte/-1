@@ -39,6 +39,16 @@ class VlessProfileTest {
     @Test
     fun rejectsInvalidLink() {
         assertEquals(null, VlessProfile.parse("https://example.com"))
+        assertEquals(null, VlessProfile.parse("vless://550e8400-e29b-41d4-a716-446655440000/example.com:443"))
+        assertEquals(null, VlessProfile.parse("vless://550e8400-e29b-41d4-a716-446655440000@example.com:70000"))
+        assertEquals(null, VlessProfile.parse("vless://550e8400-e29b-41d4-a716-446655440000@bad host:443"))
+    }
+
+    @Test
+    fun translatesInvalidTunFdError() {
+        val message = XrayEngine.userMessage("invalid xray.tun.fd: bad file descriptor")
+        assertTrue(message.contains("TUN-интерфейс"))
+        assertTrue(message.contains("Xray"))
     }
 
     @Test

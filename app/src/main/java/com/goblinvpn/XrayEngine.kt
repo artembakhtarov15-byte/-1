@@ -41,7 +41,7 @@ object XrayEngine {
             val nextController = Libv2ray.newCoreController(callback)
             nextController.startLoop(configJson, tunFd)
             if (!nextController.isRunning) {
-                lastError = "Ядро Xray не запустилось"
+                lastError = userMessage("Ядро Xray не запустилось")
                 Log.e(TAG, lastError)
                 CrashReporter.send(context, "xray_socks_failed", lastError)
                 false
@@ -54,8 +54,9 @@ object XrayEngine {
                 true
             }
         } catch (error: Throwable) {
-            lastError = error.message?.take(200)?.ifBlank { error.javaClass.simpleName }
+            val rawError = error.message?.take(200)?.ifBlank { error.javaClass.simpleName }
                 ?: error.javaClass.simpleName
+            lastError = userMessage(rawError)
             Log.e(TAG, "Xray start failed: $lastError", error)
             CrashReporter.send(context, "xray_start_failed", lastError, error)
             false
@@ -67,6 +68,17 @@ object XrayEngine {
         controller = null
         if (existing?.isRunning == true) {
             runCatching { existing.stopLoop() }
+        }
+    }
+
+    fun userMessage(rawError: String): String {
+        val normalized = rawError.lowercase()
+        return when {
+            "invalid xray.tun.fd" in normalized -> "Не удалось передать системный TUN-интерфейс ядру Xray. Переподключитесь или перезапустите приложение"
+            "failed to start" in normalized || "startloop" in normalized -> "Ядро Xray не запустилось. Проверьте профиль и параметры транспортa"
+            "socks" in normalized && "port" in normalized -> "Локальный SOCKS-порт недоступен. Проверьте настройки порта"
+            "config" in normalized || "json" in normalized -> "Конфигурация профиля некорректна или неподдерживается"
+            else -> rawError.take(200).ifBlank { "Неизвестная ошибка ядра Xray" }
         }
     }
 
@@ -85,7 +97,7 @@ object XrayEngine {
             if (ready) return true
             Thread.sleep(250)
         }
-        lastError = "SOCKS-порт $port не стал доступен"
+        lastError = userMessage("SOCKS-порт $port не стал доступен")
         return false
     }
 

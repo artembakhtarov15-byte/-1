@@ -80,6 +80,8 @@ class SettingsRepository(context: Context) {
                 .apply()
         }
         ensureSocksCredentials()
+        SecureSettings.migrateSocksCredentials(applicationContext, preferences)
+        ensureSocksCredentials()
     }
 
     val settings: Flow<SettingsUiState> = callbackFlow {
@@ -103,7 +105,13 @@ class SettingsRepository(context: Context) {
 
     fun setBooleanOption(key: String, value: Boolean) = preferences.edit().putBoolean(key, value).apply()
 
-    fun setStringOption(key: String, value: String) = preferences.edit().putString(key, value).apply()
+    fun setStringOption(key: String, value: String) {
+        when (key) {
+            KEY_SOCKS_USERNAME -> SecureSettings.setSocksUsername(applicationContext, value)
+            KEY_SOCKS_PASSWORD -> SecureSettings.setSocksPassword(applicationContext, value)
+            else -> preferences.edit().putString(key, value).apply()
+        }
+    }
 
     fun setIntOption(key: String, value: Int) = preferences.edit().putInt(key, value).apply()
 
@@ -179,7 +187,9 @@ class SettingsRepository(context: Context) {
         val editor = preferences.edit()
         SETTINGS_KEYS.forEach { key -> editor.remove(key) }
         editor.apply()
+        SecureSettings.clear(applicationContext)
         ensureSocksCredentials()
+        SecureSettings.migrateSocksCredentials(applicationContext, preferences)
         WorkManager.getInstance(applicationContext).apply {
             cancelUniqueWork("subscription_refresh")
             cancelUniqueWork("update_check")
@@ -222,8 +232,8 @@ class SettingsRepository(context: Context) {
         unlimitedMemory = preferences.getBoolean(KEY_UNLIMITED_MEMORY, false),
         proxyOnly = preferences.getBoolean(KEY_PROXY_ONLY, false),
         socksAuthEnabled = preferences.getBoolean(KEY_SOCKS_AUTH_ENABLED, true),
-        socksUsername = preferences.getString(KEY_SOCKS_USERNAME, "").orEmpty(),
-        socksPassword = preferences.getString(KEY_SOCKS_PASSWORD, "").orEmpty(),
+        socksUsername = SecureSettings.getSocksUsername(applicationContext),
+        socksPassword = SecureSettings.getSocksPassword(applicationContext),
         socksAddress = preferences.getString(KEY_SOCKS_ADDRESS, "127.0.0.1") ?: "127.0.0.1",
         socksPort = preferences.getInt(KEY_SOCKS_PORT, 10808),
         provider = preferences.getString(KEY_PROVIDER, "Авто") ?: "Авто",

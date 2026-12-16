@@ -54,6 +54,14 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.Manifest
 import androidx.core.content.ContextCompat
+import androidx.activity.viewModels
+import androidx.activity.compose.setContent
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.launch
 
 class MainActivity : AppCompatActivity() {
     companion object {
@@ -62,9 +70,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private lateinit var profileStore: ProfileStore
-    private lateinit var profileSpinner: Spinner
-    private lateinit var statusText: TextView
-    private lateinit var vlessInput: EditText
+    private val mainViewModel: MainViewModel by viewModels()
+    private val settingsViewModel: SettingsViewModel by viewModels {
+        SettingsViewModelFactory(SettingsRepository(applicationContext))
+    }
     private val ioExecutor = Executors.newSingleThreadExecutor()
     private val httpClient = OkHttpClient()
     private val trafficHistory by lazy { TrafficHistory(applicationContext) }
@@ -112,8 +121,7 @@ class MainActivity : AppCompatActivity() {
                 } else {
                     ""
                 }
-                findViewById<TextView>(R.id.trafficText).text =
-                    trafficText + memoryText
+                mainViewModel.setTraffic(trafficText + memoryText)
             }
             uiHandler.postDelayed(this, 3000)
         }
@@ -147,13 +155,9 @@ class MainActivity : AppCompatActivity() {
         override fun onReceive(context: Context?, intent: Intent?) {
             val connected = intent?.getBooleanExtra(GoblinVpnService.EXTRA_CONNECTED, false) == true
             val message = intent?.getStringExtra(GoblinVpnService.EXTRA_STATUS)
+            mainViewModel.setVpnStatus(connected, message.orEmpty())
             if (connected) {
-                statusText.text = "Подключено"
-                findViewById<Button>(R.id.connectButton).text = "Отключить"
                 uiHandler.postDelayed({ checkVpnPing() }, 1200)
-            } else {
-                statusText.text = message?.takeIf { it != "Отсоединён" } ?: "Отсоединён"
-                findViewById<Button>(R.id.connectButton).text = "Подключить"
             }
         }
     }
@@ -171,7 +175,6 @@ class MainActivity : AppCompatActivity() {
     private val qrScanner = registerForActivityResult(ScanContract()) { result ->
         val value = result.contents
         if (!value.isNullOrBlank()) {
-            vlessInput.setText(value)
             importProfile(value)
         }
     }
@@ -196,7 +199,6 @@ class MainActivity : AppCompatActivity() {
             if (result?.text.isNullOrBlank()) {
                 Toast.makeText(this, "QR-код не найден на изображении", Toast.LENGTH_LONG).show()
             } else {
-                vlessInput.setText(result.text)
                 importProfile(result.text)
             }
         } catch (_: Exception) {
@@ -206,7 +208,48 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: android.os.Bundle?) {
         super.onCreate(savedInstanceState)
-        setContentView(R.layout.activity_main)
+        setContent {
+            val mainState by mainViewModel.uiState.collectAsState()
+            val settingsState by settingsViewModel.uiState.collectAsState()
+            val compact = settingsState.connectionStyle == "Компактный"
+            GoblinHomeTheme {
+                HomeScreen(
+                    state = mainState,
+                    compact = compact,
+                    amoled = settingsState.amoledBlack,
+                    onOpenSettings = ::showSettings,
+                    onOpenAdd = { },
+                    onToggleVpn = {
+                        if (XrayEngine.isRunning) stopVpn() else requestVpnPermission()
+                    },
+                    onClipboardImport = ::importFromClipboard,
+                    onScanQr = {
+                        qrScanner.launch(
+                            ScanOptions()
+                                .setPrompt("Наведите камеру на QR-код VLESS")
+                                .setBeepEnabled(true)
+                                .setOrientationLocked(true)
+                        )
+                    },
+                    onPing = ::checkVpnPing,
+                    onRefreshSubscription = ::refreshSavedSubscription,
+                    onSelectProfile = mainViewModel::selectProfile,
+                    onDeleteProfile = ::deleteSelectedProfile,
+                    onResetProfile = {
+                        getSharedPreferences("goblin_app", MODE_PRIVATE).edit()
+                            .remove("selected_profile_uri")
+                            .apply()
+                        mainViewModel.refreshProfiles()
+                    },
+                    onEditProfile = ::importProfile
+                )
+            }
+        }
+        if (!ReleaseIntegrity.expectedReleaseCertificateMatches(this)) {
+            Toast.makeText(this, "Подпись приложения не соответствует релизному сертификату", Toast.LENGTH_LONG).show()
+            finish()
+            return
+        }
         CrashReporter.install(applicationContext)
         if (!CrashReporter.consentEnabled(this) &&
             getSharedPreferences("goblin_privacy", MODE_PRIVATE).getBoolean("consent_asked", false).not()
@@ -215,49 +258,6 @@ class MainActivity : AppCompatActivity() {
         }
 
         profileStore = ProfileStore(this)
-        profileSpinner = findViewById(R.id.profileSpinner)
-        statusText = findViewById(R.id.statusText)
-        vlessInput = findViewById(R.id.vlessInput)
-
-        findViewById<Button>(R.id.importButton).setOnClickListener {
-            importProfile(vlessInput.text.toString())
-        }
-        findViewById<Button>(R.id.scanButton).setOnClickListener {
-            qrScanner.launch(
-                ScanOptions()
-                    .setPrompt("Наведите камеру на QR-код VLESS")
-                    .setBeepEnabled(true)
-                    .setOrientationLocked(true)
-            )
-        }
-        findViewById<Button>(R.id.scanFileButton).setOnClickListener {
-            qrFilePicker.launch(arrayOf("image/*"))
-        }
-        findViewById<Button>(R.id.subscriptionButton).setOnClickListener {
-            importSubscription(findViewById<EditText>(R.id.subscriptionInput).text.toString())
-        }
-        findViewById<Button>(R.id.connectButton).setOnClickListener {
-            if (XrayEngine.isRunning) {
-                stopVpn()
-            } else {
-                requestVpnPermission()
-            }
-        }
-        findViewById<Button>(R.id.settingsButton).setOnClickListener {
-            showSettings()
-        }
-        findViewById<Button>(R.id.pingButton).setOnClickListener {
-            checkVpnPing()
-        }
-        findViewById<Button>(R.id.bestServerButton).setOnClickListener {
-            selectBestServer()
-        }
-        findViewById<Button>(R.id.deleteProfileButton).setOnClickListener {
-            deleteSelectedProfile()
-        }
-        findViewById<Button>(R.id.refreshSubscriptionButton).setOnClickListener {
-            refreshSavedSubscription()
-        }
         handleSettingsAction(intent.action)
 
         refreshProfiles()
@@ -370,10 +370,7 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "Не найдены поддерживаемые профили", Toast.LENGTH_LONG).show()
             return
         }
-        profiles.forEach {
-            profileStore.add(it)
-            profileStore.recordQr(it.rawUri)
-        }
+        profiles.forEach { mainViewModel.importProfile(it.rawUri) }
         refreshProfiles()
         Toast.makeText(this, "Импортировано профилей: ${profiles.size}", Toast.LENGTH_LONG).show()
     }
@@ -443,6 +440,22 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
+    private fun importFromClipboard() {
+        val value = (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
+            .primaryClip
+            ?.takeIf { it.itemCount > 0 }
+            ?.getItemAt(0)
+            ?.text
+            ?.toString()
+            ?.trim()
+            .orEmpty()
+        if (value.isBlank()) {
+            Toast.makeText(this, "Буфер обмена пуст", Toast.LENGTH_LONG).show()
+            return
+        }
+        importDeepLinkValue(value)
+    }
+
     private fun importProfile(value: String) {
         val profile = VlessProfile.parse(value)
         if (profile == null) {
@@ -454,18 +467,15 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        profileStore.add(profile)
-        profileStore.recordQr(value)
-        vlessInput.text.clear()
+        mainViewModel.importProfile(value)
         refreshProfiles()
         Toast.makeText(this, "Профиль добавлен: ${profile.name}", Toast.LENGTH_SHORT).show()
     }
 
     private fun importSubscription(url: String) {
         val trimmed = url.trim()
-        if (!trimmed.startsWith("http://", ignoreCase = true) &&
-            !trimmed.startsWith("https://", ignoreCase = true)
-        ) {
+        val parsedUrl = runCatching { java.net.URI(trimmed).toURL() }.getOrNull()
+        if (parsedUrl?.protocol != "https" || parsedUrl.host.isBlank()) {
             Toast.makeText(this, "Введите URL подписки", Toast.LENGTH_LONG).show()
             return
         }
@@ -681,8 +691,8 @@ class MainActivity : AppCompatActivity() {
         val version = runCatching {
             packageManager.getPackageInfo(packageName, 0).versionName
         }.getOrDefault("unknown")
-        val status = statusText.text.toString()
-        val ping = findViewById<TextView>(R.id.pingText).text.toString()
+        val status = mainViewModel.uiState.value.status
+        val ping = mainViewModel.uiState.value.ping
         val xrayError = XrayEngine.lastError
         val body = buildString {
             append("Goblin VPN $version\n")
@@ -841,7 +851,7 @@ class MainActivity : AppCompatActivity() {
         MaterialAlertDialogBuilder(this)
             .setTitle("История QR")
             .setItems(labels) { _, index ->
-                findViewById<EditText>(R.id.vlessInput).setText(history[index])
+                importProfile(history[index])
                 importProfile(history[index])
             }
             .setNegativeButton("Закрыть", null)
@@ -1026,13 +1036,10 @@ class MainActivity : AppCompatActivity() {
     private fun selectBestServer() {
         val profiles = profileStore.all()
         if (profiles.isEmpty()) {
-            findViewById<TextView>(R.id.pingText).text = "Пинг: нет сохранённых серверов"
+            mainViewModel.setPing("Пинг: нет сохранённых серверов")
             return
         }
-        val pingText = findViewById<TextView>(R.id.pingText)
-        val button = findViewById<Button>(R.id.bestServerButton)
-        pingText.text = "Поиск лучшего сервера..."
-        button.isEnabled = false
+        mainViewModel.setPing("Поиск лучшего сервера...")
         ioExecutor.execute {
             var best: VlessProfile? = null
             var bestLatency = Long.MAX_VALUE
@@ -1050,24 +1057,20 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             runOnUiThread {
-                button.isEnabled = true
                 val selected = best
                 if (selected == null) {
-                    pingText.text = "Пинг: доступных серверов нет"
+                    mainViewModel.setPing("Пинг: доступных серверов нет")
                 } else {
                     val index = profiles.indexOf(selected)
-                    profileSpinner.setSelection(index)
-                    pingText.text = "Лучший сервер: ${selected.name} · ${bestLatency} мс"
+                    mainViewModel.selectProfile(selected.rawUri)
+                    mainViewModel.setPing("Лучший сервер: ${selected.name} · ${bestLatency} мс")
                 }
             }
         }
     }
 
     private fun checkVpnPing() {
-        val pingText = findViewById<TextView>(R.id.pingText)
-        val pingButton = findViewById<Button>(R.id.pingButton)
-        pingText.text = "Проверка реального интернета..."
-        pingButton.isEnabled = false
+        mainViewModel.setPing("Проверка реального интернета...")
 
         ioExecutor.execute {
             val started = System.nanoTime()
@@ -1090,17 +1093,16 @@ class MainActivity : AppCompatActivity() {
                 latency to body
             }
             runOnUiThread {
-                pingButton.isEnabled = true
                 result.fold(
                     onSuccess = { (milliseconds, body) ->
                         val ip = body.lineSequence()
                             .firstOrNull { it.startsWith("ip=") }
                             ?.substringAfter("ip=")
-                        pingText.text = "VPN работает: $milliseconds мс${if (ip.isNullOrBlank()) "" else " · IP $ip"}"
+                        mainViewModel.setPing("VPN работает: $milliseconds мс${if (ip.isNullOrBlank()) "" else " · IP $ip"}")
                     },
                     onFailure = {
-                        pingText.text = "VPN не даёт интернет · проверьте профиль"
-                        statusText.text = "Нет интернет-доступа"
+                        mainViewModel.setPing("VPN не даёт интернет · проверьте профиль")
+                        mainViewModel.setVpnStatus(false, "Нет интернет-доступа")
                     }
                 )
             }
@@ -1108,28 +1110,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refreshProfiles() {
-        val profiles = profileStore.all()
-        val names = if (profiles.isEmpty()) {
-            listOf("Нет сохранённых профилей")
-        } else {
-            profiles.map { "${it.name} · ${it.host}:${it.port}" }
-        }
-        profileSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, names)
-        val selectedUri = getSharedPreferences("goblin_app", MODE_PRIVATE)
-            .getString("selected_profile_uri", "")
-        val index = profiles.indexOfFirst { it.rawUri == selectedUri }
-        if (index >= 0) profileSpinner.setSelection(index)
-        profileSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(parent: AdapterView<*>?, view: android.view.View?, position: Int, id: Long) {
-                if (position in profiles.indices) {
-                    getSharedPreferences("goblin_app", MODE_PRIVATE)
-                        .edit()
-                        .putString("selected_profile_uri", profiles[position].rawUri)
-                        .apply()
-                }
-            }
-            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
-        }
+        mainViewModel.refreshProfiles()
     }
 
     private fun deleteSelectedProfile() {
@@ -1143,7 +1124,7 @@ class MainActivity : AppCompatActivity() {
             .setMessage(profile.name)
             .setNegativeButton("Отмена", null)
             .setPositiveButton("Удалить") { _, _ ->
-                profileStore.remove(profile)
+                mainViewModel.deleteSelectedProfile()
                 refreshProfiles()
                 getSharedPreferences("goblin_app", MODE_PRIVATE)
                     .edit()
@@ -1167,9 +1148,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun selectedProfile(): VlessProfile? {
+        val viewModelProfile = mainViewModel.selectedProfile()
+        if (viewModelProfile != null) return viewModelProfile
         val profiles = profileStore.all()
-        if (profiles.isEmpty() || profileSpinner.selectedItemPosition >= profiles.size) return null
-        return profiles[profileSpinner.selectedItemPosition]
+        if (profiles.isEmpty()) return null
+        return mainViewModel.selectedProfile() ?: profiles.firstOrNull()
     }
 
     private fun requestVpnPermission() {
@@ -1192,25 +1175,18 @@ class MainActivity : AppCompatActivity() {
         val intent = Intent(this, GoblinVpnService::class.java)
             .putExtra(GoblinVpnService.EXTRA_PROFILE, profile.rawUri)
         startService(intent)
-        findViewById<Button>(R.id.connectButton).text = "Отключить"
-        statusText.text = "Подключение..."
+        mainViewModel.setVpnStatus(false, "Подключение...")
     }
 
     private fun stopVpn() {
         val intent = Intent(this, GoblinVpnService::class.java)
             .setAction(GoblinVpnService.ACTION_STOP)
         startService(intent)
-        findViewById<Button>(R.id.connectButton).text = "Подключить"
-        statusText.text = "Отсоединён"
+        mainViewModel.setVpnStatus(false, "Отсоединён")
     }
 
     private fun refreshStatus() {
-        if (XrayEngine.isRunning) {
-            statusText.text = "Подключено"
-            findViewById<Button>(R.id.connectButton).text = "Отключить"
-        } else {
-            statusText.text = "Отсоединён"
-            findViewById<Button>(R.id.connectButton).text = "Подключить"
-        }
+        mainViewModel.setVpnStatus(XrayEngine.isRunning, if (XrayEngine.isRunning) "Подключено" else "Отсоединён")
+        mainViewModel.setVpnStatus(XrayEngine.isRunning, if (XrayEngine.isRunning) "Подключено" else "Отсоединён")
     }
 }

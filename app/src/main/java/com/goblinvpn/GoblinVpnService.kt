@@ -22,6 +22,8 @@ class GoblinVpnService : VpnService() {
     private var tunnelStarted = false
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var wakeLock: PowerManager.WakeLock? = null
+    private var lastProfileUri: String = ""
+    private var reconnectionNeeded = false
     private lateinit var sessionHistory: SessionHistory
     private val screenOffReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -47,15 +49,21 @@ class GoblinVpnService : VpnService() {
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onLost(network: Network) {
                 if (tunnelStarted) {
+                    reconnectionNeeded = true
                     broadcastStatus(false, "Сеть сменена или недоступна")
-                    stop()
+                    stop(false)
                 }
             }
             override fun onAvailable(network: Network) {
                 val prefs = getSharedPreferences("goblin_app", MODE_PRIVATE)
                 val autoReconnect = prefs.getBoolean("auto_connect", false)
-                val savedProfile = prefs.getString("selected_profile_uri", "").orEmpty()
-                if (autoReconnect && savedProfile.isNotBlank() && !tunnelStarted) {
+                val savedProfile = lastProfileUri.ifBlank {
+                    prefs.getString("selected_profile_uri", "").orEmpty()
+                }
+                if (!tunnelStarted && savedProfile.isNotBlank() &&
+                    (reconnectionNeeded || autoReconnect)
+                ) {
+                    reconnectionNeeded = false
                     android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
                         startService(
                             Intent(applicationContext, GoblinVpnService::class.java)
@@ -86,6 +94,8 @@ class GoblinVpnService : VpnService() {
             return START_NOT_STICKY
         }
 
+        lastProfileUri = profileUri
+        reconnectionNeeded = false
         val profile = VlessProfile.parse(profileUri)
         if (profile == null) {
             stop()
@@ -97,8 +107,8 @@ class GoblinVpnService : VpnService() {
         val socksPort = prefs.getInt("socks_port", 10808).coerceIn(1024, 65535)
         val socksAuthEnabled = prefs.getBoolean("socks_auth_enabled", true)
         val hotspotAccess = prefs.getBoolean("hotspot_access", false)
-        val socksUsername = prefs.getString("socks_username", "").orEmpty()
-        val socksPassword = prefs.getString("socks_password", "").orEmpty()
+        val socksUsername = SecureSettings.getSocksUsername(applicationContext)
+        val socksPassword = SecureSettings.getSocksPassword(applicationContext)
         if (hotspotAccess && !socksAuthEnabled) {
             broadcastStatus(false, "Включите авторизацию SOCKS5 для доступа через хотспот")
             stop()
@@ -239,7 +249,8 @@ class GoblinVpnService : VpnService() {
         return START_NOT_STICKY
     }
 
-    private fun stop() {
+    private fun stop(disableReconnect: Boolean = true) {
+        if (disableReconnect) reconnectionNeeded = false
         if (::sessionHistory.isInitialized && tunnelStarted) {
             sessionHistory.stop("Отсоединено")
         }
@@ -250,12 +261,6 @@ class GoblinVpnService : VpnService() {
         XrayEngine.stop()
         tunInterface?.close()
         tunInterface = null
-        networkCallback?.let {
-            runCatching {
-                (getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager).unregisterNetworkCallback(it)
-            }
-        }
-        networkCallback = null
         wakeLock?.let { lock ->
             if (lock.isHeld) lock.release()
         }
@@ -273,7 +278,26 @@ class GoblinVpnService : VpnService() {
         )
     }
 
+    override fun onRevoke() {
+        reconnectionNeeded = false
+        stop()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE) {
+            stop()
+        }
+    }
+
     override fun onDestroy() {
+        reconnectionNeeded = false
+        networkCallback?.let {
+            runCatching {
+                (getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager).unregisterNetworkCallback(it)
+            }
+        }
+        networkCallback = null
         runCatching { unregisterReceiver(screenOffReceiver) }
         stop()
         super.onDestroy()

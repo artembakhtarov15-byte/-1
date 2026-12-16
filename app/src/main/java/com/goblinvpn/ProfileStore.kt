@@ -108,10 +108,12 @@ class ProfileStore(context: Context) {
     }
 
     fun importJson(raw: String): Int {
+        if (raw.length > 2_000_000) return 0
         val root = runCatching { JSONObject(raw) }.getOrNull()
             ?: return 0
         val array = root.optJSONArray("profiles") ?: JSONArray()
         var added = 0
+        if (array.length() > 1000) return 0
         for (index in 0 until array.length()) {
             val item = array.optJSONObject(index) ?: continue
             val uri = item.optString("rawUri")

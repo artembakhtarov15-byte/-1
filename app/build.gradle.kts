@@ -11,18 +11,25 @@ android {
     compileSdk = 36
     ndkVersion = "27.0.12077973"
 
+    buildFeatures {
+        buildConfig = true
+    }
+
+    val releaseStore = System.getenv("ANDROID_RELEASE_KEYSTORE")
+    val releaseCertificateSha256 = System.getenv("ANDROID_RELEASE_CERT_SHA256").orEmpty()
+
     defaultConfig {
         applicationId = "com.goblinvpn"
         minSdk = 24
         targetSdk = 36
-        versionCode = 18
-        versionName = "0.3.8"
+        versionCode = 19
+        versionName = "0.3.9"
+        buildConfigField("String", "RELEASE_CERT_SHA256", "\"$releaseCertificateSha256\"")
         ndk {
             abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
         }
     }
 
-    val releaseStore = System.getenv("ANDROID_RELEASE_KEYSTORE")
     if (!releaseStore.isNullOrBlank()) {
         signingConfigs.create("release") {
             storeFile = file(releaseStore)
@@ -34,7 +41,13 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isDebuggable = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
             if (!releaseStore.isNullOrBlank()) {
                 signingConfig = signingConfigs.getByName("release")
             } else {
@@ -79,6 +92,7 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.9.4")
     implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.9.4")
     implementation("androidx.core:core-ktx:1.17.0")
+    implementation("androidx.security:security-crypto:1.1.0")
     implementation("androidx.appcompat:appcompat:1.7.1")
     implementation("com.google.android.material:material:1.13.0")
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")

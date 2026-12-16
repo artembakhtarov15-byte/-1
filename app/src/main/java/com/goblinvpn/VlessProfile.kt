@@ -31,8 +31,8 @@ data class VlessProfile(
         private fun parseVless(uri: String): VlessProfile? {
             val parsed = runCatching { URI(uri) }.getOrNull() ?: return null
             val uuid = parsed.userInfo?.takeIf { it.isNotBlank() } ?: return null
-            val host = parsed.host?.takeIf { it.isNotBlank() } ?: return null
-            val port = parsed.port.takeIf { it > 0 } ?: return null
+            val host = parsed.host?.takeIf(::isValidHost) ?: return null
+            val port = parsed.port.takeIf { it in 1..65535 } ?: return null
             val name = parsed.rawFragment?.takeIf { it.isNotBlank() }
                 ?.let { URLDecoder.decode(it, Charsets.UTF_8.name()) } ?: "$host:$port"
             return VlessProfile(uuid, host, port, name, uri, queryParams(parsed), "vless")
@@ -42,8 +42,8 @@ data class VlessProfile(
             val parsed = runCatching { URI(uri) }.getOrNull() ?: return null
             val secret = parsed.userInfo?.takeIf { it.isNotBlank() }
                 ?: parsed.rawUserInfo?.takeIf { it.isNotBlank() }
-            val host = parsed.host?.takeIf { it.isNotBlank() } ?: return null
-            val port = parsed.port.takeIf { it > 0 } ?: return null
+            val host = parsed.host?.takeIf(::isValidHost) ?: return null
+            val port = parsed.port.takeIf { it in 1..65535 } ?: return null
             val name = parsed.rawFragment?.takeIf { it.isNotBlank() }
                 ?.let { URLDecoder.decode(it, Charsets.UTF_8.name()) } ?: "$host:$port"
             val params = queryParams(parsed).toMutableMap()
@@ -57,8 +57,8 @@ data class VlessProfile(
                 Base64.decode(encoded.replace("-", "+").replace("_", "/"), Base64.DEFAULT)
             }.getOrNull() ?: return null
             val json = runCatching { JSONObject(String(bytes, Charsets.UTF_8)) }.getOrNull() ?: return null
-            val host = json.optString("add").takeIf { it.isNotBlank() } ?: return null
-            val port = json.optString("port").toIntOrNull() ?: return null
+            val host = json.optString("add").takeIf(::isValidHost) ?: return null
+            val port = json.optString("port").toIntOrNull()?.takeIf { it in 1..65535 } ?: return null
             val uuid = json.optString("id")
             val name = json.optString("ps").takeIf { it.isNotBlank() } ?: "$host:$port"
             val params = mutableMapOf(
@@ -86,13 +86,20 @@ data class VlessProfile(
             )
             val method = decoded.substringBefore(":").takeIf { it.isNotBlank() } ?: return null
             val password = decoded.substringAfter(":", "").takeIf { it.isNotBlank() } ?: return null
-            val host = parsed.host?.takeIf { it.isNotBlank() } ?: uri.substringAfter("@").substringBefore(":")
-            val port = parsed.port.takeIf { it > 0 }
+            val host = parsed.host?.takeIf(::isValidHost)
+                ?: uri.substringAfter("@").substringBefore(":").takeIf(::isValidHost)
+                ?: return null
+            val port = parsed.port.takeIf { it in 1..65535 }
                 ?: uri.substringAfter("@").substringAfter(":").substringBefore("#").toIntOrNull()
                 ?: return null
             return VlessProfile(password, host, port, name, uri,
                 mapOf("method" to method, "password" to password), "shadowsocks")
         }
+
+        private fun isValidHost(host: String): Boolean =
+            host.isNotBlank() &&
+                host.length <= 253 &&
+                host.none { it.isWhitespace() || it == '/' || it == '\\' }
 
         private fun queryParams(parsed: URI): Map<String, String> =
             parsed.rawQuery?.split("&")?.mapNotNull { item ->
