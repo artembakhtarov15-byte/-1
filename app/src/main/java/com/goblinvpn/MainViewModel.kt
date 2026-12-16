@@ -5,9 +5,11 @@ import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.google.gson.JsonParser
@@ -36,7 +38,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val profileStore = ProfileStore(application)
     private val preferences = application.getSharedPreferences(MAIN_PREFS, Context.MODE_PRIVATE)
     private val _uiState = MutableStateFlow(MainUiState())
+    private val vpnRestartChannel = Channel<String>(Channel.BUFFERED)
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
+    val vpnRestartRequests = vpnRestartChannel.receiveAsFlow()
 
     init {
         refreshProfiles()
@@ -113,6 +117,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.value = _uiState.value.copy(expandedSubscriptionIds = emptySet())
     }
 
+    fun reloadSubscriptions() {
+        val subscriptions = SubscriptionStore.load(getApplication())
+        val validIds = subscriptions.mapTo(mutableSetOf()) { it.id }
+        _uiState.value = _uiState.value.copy(
+            subscriptionProfiles = subscriptions,
+            expandedSubscriptionIds = _uiState.value.expandedSubscriptionIds.intersect(validIds)
+        )
+    }
+
     fun importSubscription(name: String, url: String?, payload: String, autoUpdateHours: Int? = null): Int {
         val servers = SubscriptionParser.decodeAndParse(payload)
         if (servers.isEmpty()) return 0
@@ -148,6 +161,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val profiles = _uiState.value.subscriptionProfiles
         val profile = profiles.firstOrNull { it.id == profileId } ?: return
         val server = profile.servers.firstOrNull { it.id == serverId } ?: return
+        val shouldRestartVpn = _uiState.value.connected
 
         val updatedProfile = profile.copy(activeServerId = server.id)
         val updatedProfiles = profiles.map { if (it.id == profileId) updatedProfile else it }
@@ -155,6 +169,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         SubscriptionStore.save(getApplication(), updatedProfiles)
         profileStore.add(VlessProfile.parse(server.rawConfig) ?: return)
         selectProfile(server.rawConfig)
+        if (shouldRestartVpn) {
+            viewModelScope.launch { vpnRestartChannel.send(server.rawConfig) }
+        }
     }
 
     fun checkForUpdate(force: Boolean = false) {

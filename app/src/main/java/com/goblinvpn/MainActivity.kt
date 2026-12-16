@@ -62,6 +62,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.collect
 
 class MainActivity : AppCompatActivity() {
     companion object {
@@ -161,6 +162,11 @@ class MainActivity : AppCompatActivity() {
             }
         }
     }
+    private val subscriptionUpdateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            mainViewModel.reloadSubscriptions()
+        }
+    }
 
     private val vpnPermission = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -236,17 +242,7 @@ class MainActivity : AppCompatActivity() {
                     onSelectProfile = mainViewModel::selectProfile,
                     onToggleSubscription = mainViewModel::toggleSubscriptionExpand,
                     onCollapseSubscriptions = mainViewModel::collapseAllSubscriptions,
-                    onSelectServer = { profileId, serverId ->
-                        mainViewModel.selectServer(profileId, serverId)
-                        val server = mainViewModel.uiState.value.subscriptionProfiles
-                            .firstOrNull { it.id == profileId }
-                            ?.servers
-                            ?.firstOrNull { it.id == serverId }
-                        if (server != null) {
-                            if (XrayEngine.isRunning) stopVpn()
-                            uiHandler.postDelayed({ startSelectedServer(server.rawConfig) }, 300)
-                        }
-                    },
+                    onSelectServer = mainViewModel::selectServer,
                     onDeleteProfile = ::deleteSelectedProfile,
                     onUpdateNow = {
                         mainViewModel.dismissUpdate()
@@ -276,6 +272,11 @@ class MainActivity : AppCompatActivity() {
         }
 
         profileStore = ProfileStore(this)
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                mainViewModel.vpnRestartRequests.collect(::restartVpnWithConfig)
+            }
+        }
         mainViewModel.checkForUpdate()
         handleSettingsAction(intent.action)
 
@@ -304,6 +305,12 @@ class MainActivity : AppCompatActivity() {
             downloadFilter,
             ContextCompat.RECEIVER_NOT_EXPORTED
         )
+        ContextCompat.registerReceiver(
+            this,
+            subscriptionUpdateReceiver,
+            IntentFilter(SubscriptionStore.ACTION_UPDATED),
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -311,6 +318,11 @@ class MainActivity : AppCompatActivity() {
         setIntent(intent)
         handleSettingsAction(intent.action)
         handleIncomingIntent(intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::profileStore.isInitialized) mainViewModel.reloadSubscriptions()
     }
 
     private fun handleIncomingIntent(intent: Intent) {
@@ -356,10 +368,15 @@ class MainActivity : AppCompatActivity() {
             val result = runCatching {
                 val root = org.json.JSONObject(payload)
                 val imported = ProfileStore(this).importJson(payload)
+                val subscriptionCount = mainViewModel.importSubscription(
+                    "Импортированная подписка",
+                    null,
+                    payload
+                )
                 if (root.has("settings") || root.has("routing") || root.has("serverMemory")) {
                     restoreBackupSettings(this, payload)
                 }
-                imported to (
+                maxOf(imported, subscriptionCount) to (
                     (root.optJSONObject("settings")?.length() ?: 0) +
                         (if (root.has("routing")) 1 else 0) +
                         (if (root.has("serverMemory")) 1 else 0)
@@ -371,7 +388,7 @@ class MainActivity : AppCompatActivity() {
                 refreshProfiles()
                 Toast.makeText(
                     this,
-                    "Импортировано профилей: $imported, настроек: $settingsCount",
+                    "Импортировано профилей/серверов: $imported, настроек: $settingsCount",
                     Toast.LENGTH_LONG
                 ).show()
             } else {
@@ -386,6 +403,12 @@ class MainActivity : AppCompatActivity() {
         }
         val profiles = items.mapNotNull { VlessProfile.parse(it) }
         if (profiles.isEmpty()) {
+            val imported = mainViewModel.importSubscription("Импортированная подписка", null, payload)
+            if (imported > 0) {
+                refreshProfiles()
+                Toast.makeText(this, "Импортировано серверов: $imported", Toast.LENGTH_LONG).show()
+                return
+            }
             Toast.makeText(this, "Не найдены поддерживаемые профили", Toast.LENGTH_LONG).show()
             return
         }
@@ -455,6 +478,7 @@ class MainActivity : AppCompatActivity() {
         uiHandler.removeCallbacks(trafficTask)
         runCatching { unregisterReceiver(vpnStatusReceiver) }
         runCatching { unregisterReceiver(downloadReceiver) }
+        runCatching { unregisterReceiver(subscriptionUpdateReceiver) }
         ioExecutor.shutdown()
         super.onDestroy()
     }
@@ -516,9 +540,7 @@ class MainActivity : AppCompatActivity() {
                     return@execute
                 }
 
-                val decoded = runCatching {
-                    String(Base64.decode(body.trim(), Base64.DEFAULT), Charsets.UTF_8)
-                }.getOrDefault(body)
+                val decoded = SubscriptionParser.decodePayload(body)
                 val subscriptionName = getSharedPreferences("goblin_app", MODE_PRIVATE)
                     .getString("subscription_name", "Подписка") ?: "Подписка"
                 val importedCount = mainViewModel.importSubscription(subscriptionName, trimmed, decoded)
@@ -1157,14 +1179,24 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun startSelectedServer(rawConfig: String) {
+    private fun restartVpnWithConfig(rawConfig: String) {
         val profile = VlessProfile.parse(rawConfig) ?: return
-        mainViewModel.importProfile(rawConfig)
-        val intent = Intent(this, GoblinVpnService::class.java)
-            .putExtra(GoblinVpnService.EXTRA_PROFILE, profile.rawUri)
-        if (VpnService.prepare(this) == null) {
-            startService(intent)
+        if (VpnService.prepare(this) != null) {
+            requestVpnPermission()
+            return
+        }
+        val restart = {
+            startService(
+                Intent(this, GoblinVpnService::class.java)
+                    .putExtra(GoblinVpnService.EXTRA_PROFILE, profile.rawUri)
+            )
             mainViewModel.setVpnStatus(false, "Подключение...")
+        }
+        if (XrayEngine.isRunning) {
+            startService(Intent(this, GoblinVpnService::class.java).setAction(GoblinVpnService.ACTION_STOP))
+            uiHandler.postDelayed(restart, 300)
+        } else {
+            restart()
         }
     }
 

@@ -1,10 +1,11 @@
 package com.goblinvpn
 
 import android.content.Context
+import android.content.Intent
 import org.json.JSONArray
 import org.json.JSONObject
-import java.net.URI
-import java.net.URLDecoder
+import com.google.gson.JsonElement
+import com.google.gson.JsonParser
 
 
 data class ServerItem(
@@ -30,21 +31,15 @@ data class SubscriptionProfile(
 )
 
 object SubscriptionParser {
+    fun decodePayload(payload: String): String {
+        val trimmed = payload.trim()
+        return decodeBase64(trimmed) ?: trimmed
+    }
+
     fun decodeAndParse(payload: String): List<ServerItem> {
         val trimmed = payload.trim()
-        val decoded = try {
-            val normalized = trimmed.replace('-', '+').replace('_', '/')
-            String(java.util.Base64.getDecoder().decode(normalized), Charsets.UTF_8)
-        } catch (_: Throwable) {
-            trimmed
-        }
-
-        val candidates = buildList {
-            if (trimmed.startsWith("{")) add(trimmed)
-            if (decoded.startsWith("{")) add(decoded)
-            addAll(decoded.lineSequence().map(String::trim).filter(String::isNotEmpty))
-            addAll(trimmed.lineSequence().map(String::trim).filter(String::isNotEmpty))
-        }.distinct()
+        val decoded = decodePayload(trimmed)
+        val candidates = (extractCandidates(trimmed) + extractCandidates(decoded)).distinct()
 
         val result = mutableListOf<ServerItem>()
         candidates.forEach { candidate ->
@@ -67,24 +62,76 @@ object SubscriptionParser {
     }
 
     fun protocolLabel(profile: VlessProfile): String {
-        val protocol = profile.protocol.uppercase().replace("HY2", "HYSTERIA2")
+        val protocol = when (profile.protocol.lowercase()) {
+            "hy2", "hysteria2" -> "HYSTERIA2"
+            else -> profile.protocol.uppercase()
+        }
         val params = profile.params
-        val transport = params["type"]?.uppercase() ?: "TCP"
+        val transport = params["type"]?.uppercase()?.takeIf { it !in setOf("TCP", "") }
         val security = when (params["security"]?.lowercase()) {
             "reality" -> "REALITY"
             "tls" -> "TLS"
-            "none", "", null -> null
+            "none", "", null -> if (profile.protocol.startsWith("hysteria")) "TLS" else null
             else -> params["security"]?.uppercase()
         }
-        val extra = buildList {
-            if (profile.protocol == "vmess") add("JSON")
-            when (profile.protocol) {
-                "hysteria", "hysteria2" -> add("HYSTERIA")
+        val parts = buildList {
+            add(protocol)
+            if (profile.protocol.startsWith("hysteria")) add("HYSTERIA")
+            transport?.let(::add)
+            security?.let(::add)
+            if (profile.protocol == "vmess" || profile.protocol.startsWith("hysteria")) add("JSON")
+        }
+        return parts.joinToString(" | ")
+    }
+
+    private fun decodeBase64(value: String): String? {
+        if (value.startsWith("{") || value.contains("://")) return null
+        val compact = value.filterNot(Char::isWhitespace)
+        if (compact.length < 8) return null
+        val decoders = listOf(
+            java.util.Base64.getDecoder(),
+            java.util.Base64.getUrlDecoder(),
+            java.util.Base64.getMimeDecoder()
+        )
+        return decoders.firstNotNullOfOrNull { decoder ->
+            runCatching { String(decoder.decode(compact), Charsets.UTF_8) }
+                .getOrNull()
+                ?.takeIf { decoded -> decoded.any { it.isLetterOrDigit() } }
+        }
+    }
+
+    private fun extractCandidates(payload: String): List<String> {
+        val candidates = linkedSetOf<String>()
+        val uriPattern = Regex("(?i)(?:vless|vmess|trojan|hysteria2?|hy2|ss)://[^\\s\\\"'<>]+")
+        uriPattern.findAll(payload).forEach { candidates += it.value.trimEnd(',', ';', ')', ']', '}') }
+        payload.lineSequence()
+            .map(String::trim)
+            .filter { line -> line.startsWith("vless://", true) || line.startsWith("vmess://", true) ||
+                line.startsWith("trojan://", true) || line.startsWith("hysteria://", true) ||
+                line.startsWith("hysteria2://", true) || line.startsWith("hy2://", true) ||
+                line.startsWith("ss://", true)
+            }
+            .forEach(candidates::add)
+
+        runCatching { JsonParser.parseString(payload) }
+            .getOrNull()
+            ?.let { collectJsonStrings(it, candidates) }
+        return candidates.toList()
+    }
+
+    private fun collectJsonStrings(value: JsonElement, candidates: MutableSet<String>) {
+        when (value) {
+            else -> when {
+                value.isJsonObject -> value.asJsonObject.entrySet().forEach { (_, child) ->
+                    collectJsonStrings(child, candidates)
+                }
+                value.isJsonArray -> value.asJsonArray.forEach { child -> collectJsonStrings(child, candidates) }
+                value.isJsonPrimitive && value.asJsonPrimitive.isString -> {
+                    val text = value.asString
+                    if (text.contains("://")) extractCandidates(text).forEach(candidates::add)
+                }
             }
         }
-        return listOfNotNull(protocol, transport.takeIf { it != "TCP" }, security, extra.firstOrNull())
-            .distinct()
-            .joinToString(" | ")
     }
 
     private fun rawServerId(rawConfig: String): String {
@@ -107,12 +154,31 @@ object SubscriptionParser {
         val lower = name.lowercase()
         val match = countryMap.entries.firstOrNull { lower.contains(it.key) }?.value
         if (match != null) return Triple(match.second, match.first, name)
-        val autoName = name.lowercase().let { if (it.contains("auto") || it.contains("авто")) "Автовыбор" else name }
+        val codePoints = name.codePoints().toArray()
+        val flagIndex = codePoints.indices.firstOrNull { index ->
+            codePoints[index] in 0x1F1E6..0x1F1FF &&
+                codePoints.getOrNull(index + 1) in 0x1F1E6..0x1F1FF
+        }
+        if (flagIndex != null) {
+            val first = codePoints[flagIndex]
+            val second = codePoints[flagIndex + 1]
+            val embeddedFlag = String(Character.toChars(first)) + String(Character.toChars(second))
+            val code = charArrayOf(
+                (first - 0x1F1E6 + 'A'.code).toChar(),
+                (second - 0x1F1E6 + 'A'.code).toChar()
+            ).concatToString()
+            return Triple(embeddedFlag, code, name)
+        }
+        val autoName = name.lowercase().let {
+            if (it.contains("auto") || it.contains("авто")) "Автовыбор" else name
+        }
+        if (autoName == "Автовыбор") return Triple("🔵", null, autoName)
         return Triple(null, null, autoName)
     }
 }
 
 object SubscriptionStore {
+    const val ACTION_UPDATED = "com.goblinvpn.action.SUBSCRIPTIONS_UPDATED"
     private const val FILE = "goblin_subscriptions"
     private const val KEY = "subscriptions"
 
@@ -181,5 +247,6 @@ object SubscriptionStore {
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit()
             .putString(KEY, array.toString())
             .apply()
+        context.sendBroadcast(Intent(ACTION_UPDATED).setPackage(context.packageName))
     }
 }

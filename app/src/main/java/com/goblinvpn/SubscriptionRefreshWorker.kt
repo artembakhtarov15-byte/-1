@@ -1,7 +1,6 @@
 package com.goblinvpn
 
 import android.content.Context
-import android.util.Base64
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import kotlinx.coroutines.Dispatchers
@@ -26,19 +25,12 @@ class SubscriptionRefreshWorker(
         val body = response.use { it.body.string() }
         if (!response.isSuccessful) return@withContext Result.retry()
 
-        val decoded = runCatching {
-            val normalized = body.trim().replace('-', '+').replace('_', '/')
-            String(Base64.decode(normalized, Base64.DEFAULT), Charsets.UTF_8)
-        }.getOrDefault(body)
+        val decoded = SubscriptionParser.decodePayload(body)
         val servers = SubscriptionParser.decodeAndParse(decoded)
-        val profiles = decoded.lines()
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .mapNotNull { VlessProfile.parse(it) }
-        if (profiles.isEmpty()) return@withContext Result.success()
+        if (servers.isEmpty()) return@withContext Result.success()
 
         val store = ProfileStore(applicationContext)
-        profiles.forEach(store::add)
+        servers.mapNotNull { VlessProfile.parse(it.rawConfig) }.forEach(store::add)
 
         val existingSubscriptions = SubscriptionStore.load(applicationContext)
         val existing = existingSubscriptions.firstOrNull { it.url == url }
