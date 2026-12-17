@@ -6,18 +6,22 @@ import org.json.JSONArray
 import org.json.JSONObject
 import com.google.gson.JsonElement
 import com.google.gson.JsonParser
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 
 data class ServerItem(
     val id: String,
     val name: String,
     val countryCode: String? = null,
-    val flag: String? = null,
+    val flagEmoji: String? = null,
     val protocolLabel: String,
     val host: String,
     val port: Int,
     val rawConfig: String,
-    val pingMs: Int? = null
+    val pingMs: Int? = null,
+    val isFavorite: Boolean = false
 )
 
 data class SubscriptionProfile(
@@ -27,10 +31,46 @@ data class SubscriptionProfile(
     val servers: List<ServerItem>,
     val activeServerId: String? = null,
     val expiresAt: String? = null,
+    val trafficUsedBytes: Long? = null,
+    val trafficTotalBytes: Long? = null,
     val autoUpdateHours: Int? = null
 )
 
+data class SubscriptionUsage(
+    val uploadBytes: Long,
+    val downloadBytes: Long,
+    val usedBytes: Long,
+    val totalBytes: Long?,
+    val expiresAt: String?
+)
+
 object SubscriptionParser {
+    fun parseUserInfo(header: String?): SubscriptionUsage? {
+        if (header.isNullOrBlank()) return null
+        val values = header.split(';').mapNotNull { entry ->
+            val parts = entry.trim().split('=', limit = 2)
+            if (parts.size == 2) parts[0].trim().lowercase() to parts[1].trim().toLongOrNull() else null
+        }.toMap()
+        val upload = (values["upload"] ?: 0L).coerceAtLeast(0L)
+        val download = (values["download"] ?: 0L).coerceAtLeast(0L)
+        val used = if (Long.MAX_VALUE - upload < download) Long.MAX_VALUE else upload + download
+        val total = values["total"]?.takeIf { it > 0L }
+        val expiry = values["expire"]?.takeIf { it > 0L }?.let { epochSeconds ->
+            runCatching {
+                SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
+                    .format(Date(epochSeconds * 1000L))
+            }.getOrNull()
+        }
+        if (values.keys.none { it in setOf("upload", "download", "total", "expire") }) return null
+        return SubscriptionUsage(
+            uploadBytes = upload,
+            downloadBytes = download,
+            usedBytes = used,
+            totalBytes = total,
+            expiresAt = expiry
+        )
+    }
+
     fun decodePayload(payload: String): String {
         val trimmed = payload.trim()
         return decodeBase64(trimmed) ?: trimmed
@@ -49,7 +89,7 @@ object SubscriptionParser {
                     id = rawServerId(candidate),
                     name = name,
                     countryCode = countryCode,
-                    flag = flag,
+                    flagEmoji = flag,
                     protocolLabel = protocolLabel(profile),
                     host = profile.host,
                     port = profile.port,
@@ -59,6 +99,12 @@ object SubscriptionParser {
             }
         }
         return result
+    }
+
+    fun candidateCount(payload: String): Int {
+        val trimmed = payload.trim()
+        val decoded = decodePayload(trimmed)
+        return (extractCandidates(trimmed) + extractCandidates(decoded)).distinct().size
     }
 
     fun protocolLabel(profile: VlessProfile): String {
@@ -196,12 +242,15 @@ object SubscriptionStore {
                                 id = server.optString("id"),
                                 name = server.optString("name"),
                                 countryCode = server.optString("countryCode").ifBlank { null },
-                                flag = server.optString("flag").ifBlank { null },
+                                flagEmoji = server.optString("flagEmoji").ifBlank {
+                                    server.optString("flag").ifBlank { null }
+                                },
                                 protocolLabel = server.optString("protocolLabel"),
                                 host = server.optString("host"),
                                 port = server.optInt("port"),
                                 rawConfig = server.optString("rawConfig"),
-                                pingMs = server.opt("pingMs") as? Int
+                                pingMs = server.opt("pingMs") as? Int,
+                                isFavorite = server.optBoolean("isFavorite", false)
                             ))
                         }
                     }
@@ -213,6 +262,8 @@ object SubscriptionStore {
                     servers = servers,
                     activeServerId = item.optString("activeServerId").ifBlank { null },
                     expiresAt = item.optString("expiresAt").ifBlank { null },
+                    trafficUsedBytes = item.optLong("trafficUsedBytes").takeIf { item.has("trafficUsedBytes") },
+                    trafficTotalBytes = item.optLong("trafficTotalBytes").takeIf { item.has("trafficTotalBytes") },
                     autoUpdateHours = item.optInt("autoUpdateHours").takeIf { it > 0 }
                 ))
             }
@@ -228,12 +279,13 @@ object SubscriptionStore {
                     .put("id", server.id)
                     .put("name", server.name)
                     .put("countryCode", server.countryCode)
-                    .put("flag", server.flag)
+                    .put("flagEmoji", server.flagEmoji)
                     .put("protocolLabel", server.protocolLabel)
                     .put("host", server.host)
                     .put("port", server.port)
                     .put("rawConfig", server.rawConfig)
-                    .put("pingMs", server.pingMs))
+                    .put("pingMs", server.pingMs)
+                    .put("isFavorite", server.isFavorite))
             }
             array.put(JSONObject()
                 .put("id", profile.id)
@@ -242,6 +294,8 @@ object SubscriptionStore {
                 .put("servers", servers.toString())
                 .put("activeServerId", profile.activeServerId)
                 .put("expiresAt", profile.expiresAt)
+                .put("trafficUsedBytes", profile.trafficUsedBytes)
+                .put("trafficTotalBytes", profile.trafficTotalBytes)
                 .put("autoUpdateHours", profile.autoUpdateHours ?: 0))
         }
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit()

@@ -40,6 +40,7 @@ data class SettingsUiState(
     val mux: Boolean = false,
     val blockIpv6: Boolean = true,
     val autoRefreshSubscription: Boolean = false,
+    val subscriptionRefreshHours: Int = 6,
     val primaryDns: String = "1.1.1.1",
     val secondaryDns: String = "1.0.0.1",
     val ipType: String = "Авто",
@@ -54,7 +55,7 @@ data class SettingsUiState(
     val socksAddress: String = "127.0.0.1",
     val socksPort: Int = 10808,
     val provider: String = "Авто",
-    val pingProvider: String = "incy",
+    val pingProvider: String = "Cloudflare",
     val disconnectOnLock: Boolean = false,
     val memoryMonitoring: Boolean = false,
     val core: String = "Xray Core",
@@ -125,9 +126,21 @@ class SettingsRepository(context: Context) {
 
     fun setAutoRefreshSubscription(enabled: Boolean) {
         preferences.edit().putBoolean(KEY_AUTO_REFRESH_SUBSCRIPTION, enabled).apply()
+        scheduleSubscriptionRefresh(enabled, preferences.getInt(KEY_SUBSCRIPTION_REFRESH_HOURS, 6))
+    }
+
+    fun setSubscriptionRefreshHours(hours: Int) {
+        val validHours = hours.takeIf { it in setOf(1, 6, 12, 24) } ?: 6
+        preferences.edit().putInt(KEY_SUBSCRIPTION_REFRESH_HOURS, validHours).apply()
+        if (preferences.getBoolean(KEY_AUTO_REFRESH_SUBSCRIPTION, false)) {
+            scheduleSubscriptionRefresh(true, validHours)
+        }
+    }
+
+    private fun scheduleSubscriptionRefresh(enabled: Boolean, hours: Int) {
         val workManager = WorkManager.getInstance(applicationContext)
         if (enabled) {
-            val request = PeriodicWorkRequestBuilder<SubscriptionRefreshWorker>(6, TimeUnit.HOURS)
+            val request = PeriodicWorkRequestBuilder<SubscriptionRefreshWorker>(hours.toLong(), TimeUnit.HOURS)
                 .setConstraints(
                     Constraints.Builder()
                         .setRequiredNetworkType(NetworkType.CONNECTED)
@@ -223,6 +236,8 @@ class SettingsRepository(context: Context) {
         mux = preferences.getBoolean(KEY_MUX, false),
         blockIpv6 = preferences.getBoolean(KEY_BLOCK_IPV6, true),
         autoRefreshSubscription = preferences.getBoolean(KEY_AUTO_REFRESH_SUBSCRIPTION, false),
+        subscriptionRefreshHours = preferences.getInt(KEY_SUBSCRIPTION_REFRESH_HOURS, 6)
+            .takeIf { it in setOf(1, 6, 12, 24) } ?: 6,
         primaryDns = preferences.getString(KEY_PRIMARY_DNS, "1.1.1.1") ?: "1.1.1.1",
         secondaryDns = preferences.getString(KEY_SECONDARY_DNS, "1.0.0.1") ?: "1.0.0.1",
         ipType = preferences.getString(KEY_IP_TYPE, "Авто") ?: "Авто",
@@ -237,7 +252,8 @@ class SettingsRepository(context: Context) {
         socksAddress = preferences.getString(KEY_SOCKS_ADDRESS, "127.0.0.1") ?: "127.0.0.1",
         socksPort = preferences.getInt(KEY_SOCKS_PORT, 10808),
         provider = preferences.getString(KEY_PROVIDER, "Авто") ?: "Авто",
-        pingProvider = preferences.getString(KEY_PING_PROVIDER, "incy") ?: "incy",
+        pingProvider = preferences.getString(KEY_PING_PROVIDER, "Cloudflare")
+            ?.takeIf { it == "Cloudflare" || it == "Google" } ?: "Cloudflare",
         disconnectOnLock = preferences.getBoolean(KEY_DISCONNECT_ON_LOCK, false),
         memoryMonitoring = preferences.getBoolean(KEY_MEMORY_MONITORING, false),
         core = preferences.getString(KEY_CORE, "Xray Core") ?: "Xray Core",
@@ -253,8 +269,13 @@ class SettingsRepository(context: Context) {
     private fun ensureSocksCredentials() {
         val editor = preferences.edit()
         var changed = false
-        if (!preferences.contains(KEY_SOCKS_USERNAME)) {
-            editor.putString(KEY_SOCKS_USERNAME, "incy_${java.util.UUID.randomUUID().toString().take(8)}")
+        val savedUsername = preferences.getString(KEY_SOCKS_USERNAME, "").orEmpty()
+        val legacyGeneratedUsername = savedUsername.matches(Regex("^[a-zA-Z]{4}_[0-9a-fA-F]{8}$"))
+        if (savedUsername.isBlank() || legacyGeneratedUsername) {
+            val suffix = savedUsername.substringAfter('_', "")
+                .takeIf { it.matches(Regex("(?i)[0-9a-f]{8}")) }
+                ?: java.util.UUID.randomUUID().toString().take(8)
+            editor.putString(KEY_SOCKS_USERNAME, "goblin_$suffix")
             changed = true
         }
         if (!preferences.contains(KEY_SOCKS_PASSWORD)) {
@@ -300,6 +321,7 @@ class SettingsRepository(context: Context) {
         const val KEY_MUX = "mux"
         const val KEY_BLOCK_IPV6 = "block_ipv6"
         const val KEY_AUTO_REFRESH_SUBSCRIPTION = "subscription_auto_refresh"
+        const val KEY_SUBSCRIPTION_REFRESH_HOURS = "subscription_refresh_hours"
         const val KEY_PRIMARY_DNS = "dns_primary"
         const val KEY_SECONDARY_DNS = "dns_secondary"
         const val KEY_IP_TYPE = "tunnel_ip_type"
@@ -335,7 +357,8 @@ class SettingsRepository(context: Context) {
             KEY_TILE_SHOW_STATUS, KEY_KILL_SWITCH, KEY_ALLOW_LAN, KEY_HOTSPOT_ACCESS,
             KEY_LAN_VIA_PROXY, KEY_TUNNEL_MODE, KEY_ROUTING_PROFILES_ENABLED,
             KEY_NOTIFICATION_SPEED, KEY_KEEP_AWAKE, KEY_FRAGMENTATION, KEY_MUX,
-            KEY_BLOCK_IPV6, KEY_AUTO_REFRESH_SUBSCRIPTION, KEY_PRIMARY_DNS, KEY_SECONDARY_DNS,
+            KEY_BLOCK_IPV6, KEY_AUTO_REFRESH_SUBSCRIPTION, KEY_SUBSCRIPTION_REFRESH_HOURS,
+            KEY_PRIMARY_DNS, KEY_SECONDARY_DNS,
             KEY_IP_TYPE, KEY_DNS_MODE, KEY_TUNNEL_MTU, KEY_MEMORY_LIMIT, KEY_UNLIMITED_MEMORY,
             KEY_PROXY_ONLY, KEY_SOCKS_AUTH_ENABLED, KEY_SOCKS_USERNAME, KEY_SOCKS_PASSWORD,
             KEY_SOCKS_ADDRESS, KEY_SOCKS_PORT, KEY_PROVIDER, KEY_PING_PROVIDER,

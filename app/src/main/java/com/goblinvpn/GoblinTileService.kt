@@ -13,7 +13,7 @@ class GoblinTileService : TileService() {
             .getBoolean("tile_show_status", true)
         qsTile?.apply {
             state = if (XrayEngine.isRunning) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
-            label = if (showStatus) "Goblin VPN" else "INCY"
+            label = "Goblin VPN"
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 subtitle = if (showStatus) {
                     if (XrayEngine.isRunning) "Connected" else "Disconnected"

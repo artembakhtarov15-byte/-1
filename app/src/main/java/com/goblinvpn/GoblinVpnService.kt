@@ -4,7 +4,12 @@ import android.content.Intent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.IntentFilter
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
 import android.net.VpnService
 import android.net.IpPrefix
 import android.os.ParcelFileDescriptor
@@ -16,6 +21,8 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import androidx.core.content.ContextCompat
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 
 class GoblinVpnService : VpnService() {
     private var tunInterface: ParcelFileDescriptor? = null
@@ -24,6 +31,17 @@ class GoblinVpnService : VpnService() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var lastProfileUri: String = ""
     private var reconnectionNeeded = false
+    private var activeProfileName = "Goblin VPN"
+    private var sessionStartedAt = 0L
+    private val notificationHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val notificationRefresh = object : Runnable {
+        override fun run() {
+            if (tunnelStarted) {
+                updateForegroundNotification(activeProfileName, connected = true)
+                notificationHandler.postDelayed(this, 10_000)
+            }
+        }
+    }
     private lateinit var sessionHistory: SessionHistory
     private val screenOffReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -55,6 +73,7 @@ class GoblinVpnService : VpnService() {
                 }
             }
             override fun onAvailable(network: Network) {
+                SubscriptionRefreshScheduler.enqueueIfStale(applicationContext)
                 val prefs = getSharedPreferences("goblin_app", MODE_PRIVATE)
                 val autoReconnect = prefs.getBoolean("auto_connect", false)
                 val savedProfile = lastProfileUri.ifBlank {
@@ -102,6 +121,8 @@ class GoblinVpnService : VpnService() {
             return START_NOT_STICKY
         }
 
+        activeProfileName = profile.name
+        startForegroundNotification(profile.name, connected = false)
         tunInterface?.close()
         val prefs = getSharedPreferences("goblin_app", MODE_PRIVATE)
         val socksPort = prefs.getInt("socks_port", 10808).coerceIn(1024, 65535)
@@ -239,7 +260,11 @@ class GoblinVpnService : VpnService() {
                 )
             ) {
                 tunnelStarted = true
+                sessionStartedAt = System.currentTimeMillis()
                 sessionHistory.start(profile.name)
+                updateForegroundNotification(profile.name, connected = true)
+                notificationHandler.removeCallbacks(notificationRefresh)
+                notificationHandler.postDelayed(notificationRefresh, 10_000)
                 broadcastStatus(true, "Подключено")
             } else {
                 broadcastStatus(false, "TUN-туннель не запустился")
@@ -251,6 +276,7 @@ class GoblinVpnService : VpnService() {
 
     private fun stop(disableReconnect: Boolean = true) {
         if (disableReconnect) reconnectionNeeded = false
+        notificationHandler.removeCallbacks(notificationRefresh)
         if (::sessionHistory.isInitialized && tunnelStarted) {
             sessionHistory.stop("Отсоединено")
         }
@@ -265,8 +291,59 @@ class GoblinVpnService : VpnService() {
             if (lock.isHeld) lock.release()
         }
         wakeLock = null
+        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
         broadcastStatus(false, "Отсоединён")
         stopSelf()
+    }
+
+    private fun startForegroundNotification(profileName: String, connected: Boolean) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+            manager.createNotificationChannel(
+                NotificationChannel(NOTIFICATION_CHANNEL, "Goblin VPN", NotificationManager.IMPORTANCE_LOW)
+            )
+        }
+        val stopIntent = PendingIntent.getService(
+            this,
+            1,
+            Intent(this, GoblinVpnService::class.java).setAction(ACTION_STOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notification = NotificationCompat.Builder(this, NOTIFICATION_CHANNEL)
+            .setSmallIcon(android.R.drawable.stat_sys_warning)
+            .setContentTitle(if (connected) "Goblin VPN подключён" else "Goblin VPN подключается")
+            .setContentText(notificationStatus(profileName, connected))
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .addAction(0, "Отключить", stopIntent)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .build()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            )
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+    }
+
+    private fun updateForegroundNotification(profileName: String, connected: Boolean) {
+        startForegroundNotification(profileName, connected)
+    }
+
+    private fun notificationStatus(profileName: String, connected: Boolean): String {
+        val durationSeconds = if (connected && sessionStartedAt > 0) {
+            ((System.currentTimeMillis() - sessionStartedAt) / 1000).coerceAtLeast(0)
+        } else 0
+        val duration = "%02d:%02d:%02d".format(
+            durationSeconds / 3600,
+            (durationSeconds % 3600) / 60,
+            durationSeconds % 60
+        )
+        val traffic = XrayEngine.trafficStats().takeIf(String::isNotBlank)?.let { " · $it" }.orEmpty()
+        return "$profileName · ${if (connected) duration else "устанавливается"}$traffic"
     }
 
     private fun broadcastStatus(connected: Boolean, message: String) {
@@ -310,5 +387,6 @@ class GoblinVpnService : VpnService() {
         const val EXTRA_CONNECTED = "connected"
         const val EXTRA_STATUS = "status"
         private const val NOTIFICATION_ID = 1
+        private const val NOTIFICATION_CHANNEL = "goblin_vpn_tunnel"
     }
 }

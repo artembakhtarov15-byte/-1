@@ -3,6 +3,9 @@ package com.goblinvpn
 import android.app.Activity
 import android.content.Intent
 import android.net.VpnService
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Bundle
 import android.graphics.BitmapFactory
 import android.widget.ArrayAdapter
@@ -28,16 +31,14 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.IntentFilter
 import android.os.Build
-import android.app.DownloadManager
 import android.content.pm.PackageManager
 import android.net.Uri
-import android.os.Environment
 import androidx.core.content.FileProvider
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.gson.JsonParser
 import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.io.FileOutputStream
+import java.security.MessageDigest
 import java.util.Locale
 import java.net.InetSocketAddress
 import java.net.Socket
@@ -68,6 +69,7 @@ class MainActivity : AppCompatActivity() {
     companion object {
         const val ACTION_OPEN_SUPPORT = "com.goblinvpn.action.OPEN_SUPPORT"
         const val ACTION_CHECK_UPDATES = "com.goblinvpn.action.CHECK_UPDATES"
+        const val ACTION_CHECK_IP = "com.goblinvpn.action.CHECK_IP"
     }
 
     private lateinit var profileStore: ProfileStore
@@ -76,6 +78,7 @@ class MainActivity : AppCompatActivity() {
         SettingsViewModelFactory(SettingsRepository(applicationContext))
     }
     private val ioExecutor = Executors.newSingleThreadExecutor()
+    private val serverFailureCounts = mutableMapOf<String, Int>()
     private val httpClient = OkHttpClient()
     private val trafficHistory by lazy { TrafficHistory(applicationContext) }
     private val serverMemory by lazy { ServerMemory(applicationContext) }
@@ -126,22 +129,6 @@ class MainActivity : AppCompatActivity() {
             }
             uiHandler.postDelayed(this, 3000)
         }
-    }
-    private var downloadId: Long = -1
-    private val downloadReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) {
-            val id = intent?.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1) ?: -1
-            if (id != downloadId) return
-            val uri = downloadManagerUri(id)
-            if (uri == null) {
-                Toast.makeText(this@MainActivity, "Загрузка обновления не завершилась", Toast.LENGTH_LONG).show()
-                return
-            }
-            openApkInstaller(uri)
-        }
-    }
-    private val downloadManager: DownloadManager by lazy {
-        getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
     }
     private val notificationPermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -238,24 +225,29 @@ class MainActivity : AppCompatActivity() {
                         )
                     },
                     onPing = ::checkVpnPing,
+                    onPingAll = ::checkAllSubscriptionServers,
                     onRefreshSubscription = ::refreshSavedSubscription,
                     onSelectProfile = mainViewModel::selectProfile,
                     onToggleSubscription = mainViewModel::toggleSubscriptionExpand,
                     onCollapseSubscriptions = mainViewModel::collapseAllSubscriptions,
                     onSelectServer = mainViewModel::selectServer,
+                    onToggleServerSort = mainViewModel::toggleServerSort,
+                    onToggleServerFavorite = mainViewModel::toggleServerFavorite,
                     onDeleteProfile = ::deleteSelectedProfile,
                     onUpdateNow = {
+                        val update = mainState
                         mainViewModel.dismissUpdate()
-                        checkAndDownloadUpdate()
+                        startVerifiedApkDownload(update.updateUrl, update.updateSha256, update.updateTag)
                     },
                     onDismissUpdate = mainViewModel::dismissUpdate,
+                    onSkipUpdate = mainViewModel::skipUpdate,
                     onResetProfile = {
                         getSharedPreferences("goblin_app", MODE_PRIVATE).edit()
                             .remove("selected_profile_uri")
                             .apply()
                         mainViewModel.refreshProfiles()
                     },
-                    onEditProfile = ::importProfile
+                    onEditProfile = ::importDeepLinkValue
                 )
             }
         }
@@ -298,13 +290,6 @@ class MainActivity : AppCompatActivity() {
             filter,
             ContextCompat.RECEIVER_NOT_EXPORTED
         )
-        val downloadFilter = IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE)
-        ContextCompat.registerReceiver(
-            this,
-            downloadReceiver,
-            downloadFilter,
-            ContextCompat.RECEIVER_NOT_EXPORTED
-        )
         ContextCompat.registerReceiver(
             this,
             subscriptionUpdateReceiver,
@@ -327,7 +312,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun handleIncomingIntent(intent: Intent) {
         val uri = intent.data ?: return
-        if (!uri.scheme.equals("incy", ignoreCase = true)) return
+        if (!uri.scheme.equals("goblin", ignoreCase = true)) return
         val command = uri.host?.lowercase() ?: uri.pathSegments.firstOrNull()?.lowercase().orEmpty()
         val segments = uri.pathSegments
         when (command) {
@@ -354,7 +339,7 @@ class MainActivity : AppCompatActivity() {
                     importRoutingRules(decoded, applyNow = operation == "onadd")
                 }
             }
-            else -> Toast.makeText(this, "Неизвестная команда incy://", Toast.LENGTH_LONG).show()
+            else -> Toast.makeText(this, "Неизвестная команда goblin://", Toast.LENGTH_LONG).show()
         }
     }
 
@@ -396,17 +381,24 @@ class MainActivity : AppCompatActivity() {
             }
             return
         }
-        val items = payload.lineSequence().map(String::trim).filter(String::isNotBlank).toList()
+        val decodedPayload = SubscriptionParser.decodePayload(payload)
+        val candidateCount = SubscriptionParser.candidateCount(payload)
+        val items = decodedPayload.lineSequence().map(String::trim).filter(String::isNotBlank).toList()
         if (items.size == 1 && (items[0].startsWith("http://", true) || items[0].startsWith("https://", true))) {
             importSubscription(items[0])
             return
         }
         val profiles = items.mapNotNull { VlessProfile.parse(it) }
-        if (profiles.isEmpty()) {
+        val isSubscription = decodedPayload != payload || candidateCount > 1 || profiles.isEmpty()
+        if (isSubscription) {
             val imported = mainViewModel.importSubscription("Импортированная подписка", null, payload)
-            if (imported > 0) {
+            if (candidateCount > 0) {
                 refreshProfiles()
-                Toast.makeText(this, "Импортировано серверов: $imported", Toast.LENGTH_LONG).show()
+                Toast.makeText(
+                    this,
+                    "Импортировано $imported из $candidateCount (пропущено ${candidateCount - imported})",
+                    Toast.LENGTH_LONG
+                ).show()
                 return
             }
             Toast.makeText(this, "Не найдены поддерживаемые профили", Toast.LENGTH_LONG).show()
@@ -471,13 +463,72 @@ class MainActivity : AppCompatActivity() {
         when (action) {
             ACTION_OPEN_SUPPORT -> showSupport()
             ACTION_CHECK_UPDATES -> mainViewModel.checkForUpdate(true)
+            ACTION_CHECK_IP -> checkIpForLeaks()
+        }
+    }
+
+    private fun checkIpForLeaks() {
+        if (!XrayEngine.isRunning) {
+            Toast.makeText(this, "Для сравнения IP сначала подключите VPN", Toast.LENGTH_LONG).show()
+            return
+        }
+        Toast.makeText(this, "Проверяем IP напрямую и через VPN...", Toast.LENGTH_SHORT).show()
+        ioExecutor.execute {
+            val connectivity = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val directNetwork = connectivity.allNetworks.firstOrNull { network ->
+                connectivity.getNetworkCapabilities(network)?.let { caps ->
+                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                        !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+                } == true
+            }
+            val result = runCatching {
+                val directIp = directNetwork?.let { network -> fetchPublicIp(network) }
+                    ?: throw IllegalStateException("Не удалось определить прямую сеть")
+                val tunnelIp = fetchPublicIp(null)
+                Triple(directIp, tunnelIp, directIp == tunnelIp)
+            }
+            runOnUiThread {
+                result.fold(
+                    onSuccess = { (directIp, tunnelIp, leaked) ->
+                        MaterialAlertDialogBuilder(this)
+                            .setTitle(if (leaked) "Возможна утечка IP" else "VPN скрывает IP")
+                            .setMessage("Прямое соединение: $directIp\nЧерез VPN: $tunnelIp\n\n" +
+                                if (leaked) "Адреса совпадают. Проверьте конфигурацию и DNS." else "Адреса различаются.")
+                            .setPositiveButton("Готово", null)
+                            .show()
+                    },
+                    onFailure = { error ->
+                        Toast.makeText(this, "Проверка IP не удалась: ${error.message}", Toast.LENGTH_LONG).show()
+                    }
+                )
+            }
+        }
+    }
+
+    private fun fetchPublicIp(network: Network?): String {
+        val clientBuilder = OkHttpClient.Builder()
+            .callTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+            .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+        if (network != null) clientBuilder.socketFactory(network.socketFactory)
+        val client = clientBuilder.build()
+        return client.newCall(
+            Request.Builder()
+                .url("https://www.cloudflare.com/cdn-cgi/trace")
+                .header("Cache-Control", "no-cache")
+                .build()
+        ).execute().use { response ->
+            if (!response.isSuccessful) throw IllegalStateException("HTTP ${response.code}")
+            response.body.string().lineSequence()
+                .firstOrNull { it.startsWith("ip=") }
+                ?.substringAfter("ip=")
+                ?.takeIf(String::isNotBlank)
+                ?: throw IllegalStateException("Сервер проверки не вернул IP")
         }
     }
 
     override fun onDestroy() {
         uiHandler.removeCallbacks(trafficTask)
         runCatching { unregisterReceiver(vpnStatusReceiver) }
-        runCatching { unregisterReceiver(downloadReceiver) }
         runCatching { unregisterReceiver(subscriptionUpdateReceiver) }
         ioExecutor.shutdown()
         super.onDestroy()
@@ -532,10 +583,13 @@ class MainActivity : AppCompatActivity() {
                 val response = httpClient.newCall(
                     Request.Builder().url(trimmed).build()
                 ).execute()
-                val body = response.body.string()
-                if (!response.isSuccessful) {
+                val responseCode = response.code
+                val successful = response.isSuccessful
+                val subscriptionUsage = SubscriptionParser.parseUserInfo(response.header("Subscription-Userinfo"))
+                val body = response.use { it.body.string() }
+                if (!successful) {
                     runOnUiThread {
-                        Toast.makeText(this, "Ошибка подписки: ${response.code}", Toast.LENGTH_LONG).show()
+                        Toast.makeText(this, "Ошибка подписки: $responseCode", Toast.LENGTH_LONG).show()
                     }
                     return@execute
                 }
@@ -543,20 +597,26 @@ class MainActivity : AppCompatActivity() {
                 val decoded = SubscriptionParser.decodePayload(body)
                 val subscriptionName = getSharedPreferences("goblin_app", MODE_PRIVATE)
                     .getString("subscription_name", "Подписка") ?: "Подписка"
-                val importedCount = mainViewModel.importSubscription(subscriptionName, trimmed, decoded)
-                val links = decoded.lines()
-                    .map { it.trim() }
-                    .filter { it.isNotEmpty() }
-                    .mapNotNull { VlessProfile.parse(it) }
-
-                links.forEach(profileStore::add)
+                val importedCount = mainViewModel.importSubscription(
+                    subscriptionName,
+                    trimmed,
+                    decoded,
+                    usage = subscriptionUsage
+                )
+                val candidateCount = SubscriptionParser.candidateCount(decoded)
+                getSharedPreferences("goblin_app", MODE_PRIVATE).edit()
+                    .putLong("last_subscription_refresh_millis", System.currentTimeMillis())
+                    .apply()
                 runOnUiThread {
                     refreshProfiles()
-                    if (links.isEmpty()) {
+                    if (importedCount == 0) {
                         Toast.makeText(this, "В подписке не найдено поддерживаемых профилей", Toast.LENGTH_LONG).show()
                     } else {
-                        findViewById<EditText>(R.id.subscriptionInput).text.clear()
-                        Toast.makeText(this, "Импортировано профилей: ${if (importedCount > 0) importedCount else links.size}", Toast.LENGTH_LONG).show()
+                        Toast.makeText(
+                            this,
+                            "Импортировано $importedCount из $candidateCount (пропущено ${candidateCount - importedCount})",
+                            Toast.LENGTH_LONG
+                        ).show()
                     }
                 }
             } catch (error: Exception) {
@@ -985,83 +1045,60 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun checkAndDownloadUpdate() {
-        Toast.makeText(this, "Проверяем новую версию...", Toast.LENGTH_SHORT).show()
+    private fun startVerifiedApkDownload(url: String, expectedSha256: String, tag: String) {
+        if (url.isBlank() || !expectedSha256.matches(Regex("(?i)[0-9a-f]{64}"))) {
+            Toast.makeText(this, "Ссылка или checksum обновления некорректны", Toast.LENGTH_LONG).show()
+            return
+        }
+        Toast.makeText(this, "Скачиваем и проверяем Goblin VPN $tag...", Toast.LENGTH_LONG).show()
         ioExecutor.execute {
+            val updateDirectory = File(cacheDir, "updates").apply { mkdirs() }
+            val temporaryFile = File(updateDirectory, "Goblin-VPN-$tag.apk.part")
+            val apkFile = File(updateDirectory, "Goblin-VPN-$tag.apk")
             try {
-                val response = httpClient.newCall(
-                    Request.Builder()
-                        .url("https://api.github.com/repos/artembakhtarov15-byte/-1/releases/latest")
-                        .header("Accept", "application/vnd.github+json")
-                        .build()
-                ).execute()
-                val body = response.body.string()
-                if (!response.isSuccessful) {
-                    throw IllegalStateException("GitHub ответил ${response.code}")
+                val response = httpClient.newCall(Request.Builder().url(url).build()).execute()
+                response.use { result ->
+                    if (!result.isSuccessful) throw IllegalStateException("HTTP ${result.code}")
+                    val body = result.body
+                    val contentLength = body.contentLength()
+                    if (contentLength > 500L * 1024 * 1024) {
+                        throw IllegalStateException("Размер APK превышает лимит")
+                    }
+                    val digest = MessageDigest.getInstance("SHA-256")
+                    var written = 0L
+                    body.byteStream().use { input ->
+                        FileOutputStream(temporaryFile).use { output ->
+                            val buffer = ByteArray(64 * 1024)
+                            while (true) {
+                                val count = input.read(buffer)
+                                if (count < 0) break
+                                written += count
+                                if (written > 500L * 1024 * 1024) {
+                                    throw IllegalStateException("Размер APK превышает лимит")
+                                }
+                                digest.update(buffer, 0, count)
+                                output.write(buffer, 0, count)
+                            }
+                        }
+                    }
+                    val actualSha256 = digest.digest().joinToString("") { "%02x".format(it) }
+                    if (!actualSha256.equals(expectedSha256, ignoreCase = true)) {
+                        throw SecurityException("SHA-256 APK не совпадает с релизом")
+                    }
                 }
-                val root = JsonParser.parseString(body).asJsonObject
-                val tag = root.get("tag_name")?.asString ?: ""
-                val published = root.get("published_at")?.asString ?: ""
-                val assets = root.getAsJsonArray("assets")
-                val apkAsset = assets?.firstOrNull { asset ->
-                    val objectValue = asset.asJsonObject
-                    objectValue.get("name")?.asString?.endsWith(".apk") == true
-                }?.asJsonObject
-                val apkUrl = apkAsset?.get("browser_download_url")?.asString
-                if (apkUrl.isNullOrBlank()) {
-                    throw IllegalStateException("APK не найден в релизе")
+                if (apkFile.exists()) apkFile.delete()
+                if (!temporaryFile.renameTo(apkFile)) {
+                    throw IllegalStateException("Не удалось сохранить проверенный APK")
                 }
-
-                val now = SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault()).format(Date())
-                val prefs = getSharedPreferences("goblin_app", MODE_PRIVATE)
-                prefs.edit()
-                    .putString("last_update_check", now)
-                    .putString("latest_release_published", formatPublishedDate(published))
-                    .putString("latest_tag", tag)
-                    .apply()
-
-                runOnUiThread { startApkDownload(apkUrl, tag) }
+                val apkUri = FileProvider.getUriForFile(this, "$packageName.fileprovider", apkFile)
+                runOnUiThread { openApkInstaller(apkUri) }
             } catch (error: Exception) {
+                temporaryFile.delete()
                 runOnUiThread {
-                    Toast.makeText(this, "Ошибка обновления: ${error.message}", Toast.LENGTH_LONG).show()
+                    Toast.makeText(this, "Не удалось проверить обновление: ${error.message}", Toast.LENGTH_LONG).show()
                 }
             }
         }
-    }
-
-    private fun formatPublishedDate(raw: String): String {
-        if (raw.isBlank()) return ""
-        return runCatching {
-            val input = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US)
-            val date = input.parse(raw) ?: return raw
-            SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault()).format(date)
-        }.getOrDefault(raw)
-    }
-
-    private fun startApkDownload(url: String, tag: String) {
-        val fileName = "Goblin-VPN-$tag.apk"
-        val request = DownloadManager.Request(Uri.parse(url))
-            .setTitle("Обновление Goblin VPN $tag")
-            .setDescription("Скачивание APK...")
-            .setMimeType("application/vnd.android.package-archive")
-            .setAllowedOverMetered(true)
-            .setAllowedOverRoaming(false)
-            .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-            .setDestinationInExternalFilesDir(this, Environment.DIRECTORY_DOWNLOADS, fileName)
-
-        downloadId = downloadManager.enqueue(request)
-        Toast.makeText(this, "Загрузка обновления началась", Toast.LENGTH_LONG).show()
-    }
-
-    private fun downloadManagerUri(id: Long): Uri? {
-        val downloadedUri = downloadManager.getUriForDownloadedFile(id)
-        if (downloadedUri != null) return downloadedUri
-
-        val prefs = getSharedPreferences("goblin_app", MODE_PRIVATE)
-        val tag = prefs.getString("latest_tag", "latest") ?: "latest"
-        val file = File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "Goblin-VPN-$tag.apk")
-        if (!file.exists()) return null
-        return FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
     }
 
     private fun openApkInstaller(uri: Uri) {
@@ -1153,6 +1190,60 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun checkAllSubscriptionServers(subscriptionId: String) {
+        val subscription = mainViewModel.uiState.value.subscriptionProfiles
+            .firstOrNull { it.id == subscriptionId }
+        if (subscription == null || subscription.servers.isEmpty()) {
+            Toast.makeText(this, "В подписке нет серверов для проверки", Toast.LENGTH_SHORT).show()
+            return
+        }
+        mainViewModel.setPing("Проверяем ${subscription.servers.size} серверов...")
+        ioExecutor.execute {
+            val results = subscription.servers.map { server ->
+                val started = System.nanoTime()
+                val ping = runCatching {
+                    Socket().use { socket ->
+                        socket.connect(InetSocketAddress(server.host, server.port), 2500)
+                        ((System.nanoTime() - started) / 1_000_000).toInt().coerceAtLeast(1)
+                    }
+                }.getOrNull()
+                server.id to ping
+            }
+            runOnUiThread {
+                mainViewModel.updateServerPings(
+                    subscriptionId,
+                    results.associate { (id, ping) -> id to (ping ?: -1) }
+                )
+                val refreshed = mainViewModel.uiState.value.subscriptionProfiles
+                    .firstOrNull { it.id == subscriptionId } ?: return@runOnUiThread
+                results.forEach { (id, ping) ->
+                    serverFailureCounts[id] = if (ping == null) {
+                        (serverFailureCounts[id] ?: 0) + 1
+                    } else 0
+                }
+                val active = refreshed.servers.firstOrNull { it.id == refreshed.activeServerId }
+                val available = refreshed.servers
+                    .filter { results.firstOrNull { result -> result.first == it.id }?.second != null }
+                    .sortedBy { server -> results.first { it.first == server.id }.second }
+                val best = available.firstOrNull()
+
+                when {
+                    active?.name.equals("Автовыбор", ignoreCase = true) && best != null -> {
+                        mainViewModel.selectServer(subscriptionId, best.id)
+                        mainViewModel.setPing("Автовыбор: ${best.name}, ${best.pingMs ?: "?"} ms")
+                    }
+                    active != null && (serverFailureCounts[active.id] ?: 0) >= 3 && best != null -> {
+                        mainViewModel.selectServer(subscriptionId, best.id)
+                        serverFailureCounts[active.id] = 0
+                        Toast.makeText(this, "Сервер недоступен. Переключено на ${best.name}", Toast.LENGTH_LONG).show()
+                        mainViewModel.setPing("Failover: ${best.name} · ${best.pingMs} ms")
+                    }
+                    else -> mainViewModel.setPing("Проверено серверов: ${results.size}, доступно: ${available.size}")
+                }
+            }
+        }
+    }
+
     private fun refreshProfiles() {
         mainViewModel.refreshProfiles()
     }
@@ -1208,7 +1299,6 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "Сначала импортируйте подписку по URL", Toast.LENGTH_LONG).show()
             return
         }
-        findViewById<EditText>(R.id.subscriptionInput).setText(url)
         importSubscription(url)
     }
 

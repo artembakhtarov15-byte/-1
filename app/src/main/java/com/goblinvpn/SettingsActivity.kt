@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.padding
@@ -79,6 +80,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.core.graphics.drawable.toBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -245,12 +247,12 @@ private fun SettingsHome(
         SettingsSection("ПРИЛОЖЕНИЕ") {
             SettingsItem(
                 title = "О приложении",
-                summary = "INCY  ›",
+                summary = "Goblin VPN  ›",
                 onClick = { navController.navigate("about") }
             )
             SettingsItem(
                 title = "Схемы URL-адресов",
-                summary = "incy://  ›",
+                summary = "goblin://  ›",
                 onClick = { navController.navigate("schemes") }
             )
             SettingsItem(
@@ -334,6 +336,7 @@ private fun ProxySettings(
     viewModel: SettingsViewModel
 ) {
     val context = LocalContext.current
+    var searchQuery by rememberSaveable { mutableStateOf("") }
     val apps = remember(context) {
         context.packageManager.getInstalledApplications(0)
             .filter { (it.flags and ApplicationInfo.FLAG_SYSTEM) == 0 && it.packageName != context.packageName }
@@ -350,10 +353,23 @@ private fun ProxySettings(
         if (state.appProxyEnabled) {
             InfoCard("Выбрано приложений: ${state.proxiedApps.size}. Изменения маршрутизации применятся при следующем подключении.")
             SettingsSection("ПРИЛОЖЕНИЯ") {
-                apps.forEach { app ->
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Поиск приложений") },
+                    singleLine = true
+                )
+                apps.filter { app ->
+                    app.loadLabel(context.packageManager).toString().contains(searchQuery, ignoreCase = true) ||
+                        app.packageName.contains(searchQuery, ignoreCase = true)
+                }.forEach { app ->
                     val label = app.loadLabel(context.packageManager).toString()
                     val checked = app.packageName in state.proxiedApps
-                    AppSelectionItem(label, checked) { selected ->
+                    val icon = remember(app.packageName) {
+                        app.loadIcon(context.packageManager).toBitmap(48, 48).asImageBitmap()
+                    }
+                    AppSelectionItem(label, icon, checked) { selected ->
                         val packages = state.proxiedApps.toMutableSet()
                         if (selected) packages.add(app.packageName) else packages.remove(app.packageName)
                         viewModel.setProxiedApps(packages)
@@ -460,14 +476,14 @@ private fun ConnectionSettings(
     SettingsPage("Соединение", navController, doneButton = true) {
         SettingsSection("ПЛИТКА В ШТОРКЕ") {
             SettingsItem(
-                "Добавить INCY в шторку",
+                "Добавить Goblin VPN в шторку",
                 "Подключение и отключение без открытия приложения  ›"
             ) {
                 requestQuickSettingsTile(context)
             }
             SettingsToggle(
                 "Сервер и статус",
-                "Выключите, чтобы оставить только логотип INCY в плитке",
+                "Выключите, чтобы оставить только название Goblin VPN в плитке",
                 state.tileShowStatus
             ) {
                 viewModel.setBooleanOption(SettingsKeys.TILE_SHOW_STATUS, it)
@@ -495,11 +511,31 @@ private fun ConnectionSettings(
                 state.killSwitch
             ) { viewModel.setBooleanOption(SettingsKeys.KILL_SWITCH, it) }
             if (state.killSwitch) {
+                InfoCard("Включите «Always-on VPN» и «Блокировать подключения без VPN» в системных настройках Android. Kill Switch контролируется системой.")
                 SettingsItem("Настроить Kill Switch Android", "Открыть системные настройки  ›") {
                     runCatching { context.startActivity(Intent(Settings.ACTION_VPN_SETTINGS)) }
                         .onFailure {
                             Toast.makeText(context, "Не удалось открыть настройки VPN", Toast.LENGTH_LONG).show()
                         }
+                }
+            }
+            SettingsItem("Исключить из оптимизации батареи", "Открыть настройки  ›") {
+                val powerManager = context.getSystemService(android.os.PowerManager::class.java)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+                    powerManager?.isIgnoringBatteryOptimizations(context.packageName) != true
+                ) {
+                    runCatching {
+                        context.startActivity(
+                            Intent(
+                                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                Uri.parse("package:${context.packageName}")
+                            )
+                        )
+                    }.onFailure {
+                        Toast.makeText(context, "Не удалось открыть настройки батареи", Toast.LENGTH_LONG).show()
+                    }
+                } else {
+                    Toast.makeText(context, "Исключение уже разрешено", Toast.LENGTH_SHORT).show()
                 }
             }
             SettingsToggle(
@@ -521,10 +557,27 @@ private fun ConnectionSettings(
         SettingsSection("ДОПОЛНИТЕЛЬНО") {
             SettingsToggle(
                 "Автообновление подписки",
-                "Обновлять подписку автоматически",
+                "Периодически обновлять подписку",
                 state.autoRefreshSubscription,
                 viewModel::setAutoRefreshSubscription
             )
+            if (state.autoRefreshSubscription) {
+                SettingsSection("ИНТЕРВАЛ ОБНОВЛЕНИЯ") {
+                    listOf(1, 6, 12, 24).forEach { hours ->
+                        ChoiceItem(
+                            title = "Каждые $hours ч",
+                            selected = state.subscriptionRefreshHours == hours
+                        ) {
+                            viewModel.setSubscriptionRefreshHours(hours)
+                        }
+                    }
+                }
+            }
+        }
+        SettingsSection("ДИАГНОСТИКА") {
+            SettingsItem("Проверить IP и утечки", "Проверить  ›") {
+                openMainScreen(context, MainActivity.ACTION_CHECK_IP)
+            }
         }
         SettingsSection("ПРОВАЙДЕРЫ") {
             SettingsItem(
@@ -705,7 +758,7 @@ private fun PingSettings(
 ) {
     SettingsPage("Настройки пинга", navController) {
         SettingsSection("СЕРВИС ПИНГА") {
-            listOf("incy", "Cloudflare", "Google").forEach { provider ->
+            listOf("Cloudflare", "Google").forEach { provider ->
                 ChoiceItem(provider, state.pingProvider == provider) {
                     viewModel.setPingProvider(provider)
                 }
@@ -733,17 +786,23 @@ private fun AboutSettings(navController: NavHostController) {
             .chunked(4)
             .joinToString("-")
     }
-    var infoDialog by rememberSaveable { mutableStateOf<String?>(null) }
     SettingsPage("О приложении", navController) {
         SettingsSection("ССЫЛКИ") {
-            SettingsItem("Условия использования", "›") { infoDialog = "terms" }
-            SettingsItem("Политика конфиденциальности", "›") { infoDialog = "privacy" }
-            SettingsItem("Лицензии третьих сторон", "›") { infoDialog = "licenses" }
-            SettingsItem("Эл. почта", "main@incy.cc") {
-                openExternal(context, Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:main@incy.cc")))
+            val repositoryUrl = "https://github.com/artembakhtarov15-byte/-1"
+            SettingsItem("Условия использования", "GitHub  ›") {
+                openExternal(context, Intent(Intent.ACTION_VIEW, Uri.parse(repositoryUrl)))
             }
-            SettingsItem("Telegram", "@incy_public") {
-                openExternal(context, Intent(Intent.ACTION_VIEW, Uri.parse("https://t.me/incy_public")))
+            SettingsItem("Политика конфиденциальности", "GitHub  ›") {
+                openExternal(context, Intent(Intent.ACTION_VIEW, Uri.parse(repositoryUrl)))
+            }
+            SettingsItem("Лицензии третьих сторон", "GitHub  ›") {
+                openExternal(context, Intent(Intent.ACTION_VIEW, Uri.parse(repositoryUrl)))
+            }
+            SettingsItem("GitHub профиль", "artembakhtarov15-byte") {
+                openExternal(context, Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/artembakhtarov15-byte")))
+            }
+            SettingsItem("Репозиторий / Поддержка", "artembakhtarov15-byte/-1") {
+                openExternal(context, Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/artembakhtarov15-byte/-1/issues")))
             }
         }
         Text(
@@ -766,26 +825,6 @@ private fun AboutSettings(navController: NavHostController) {
             }
         }
     }
-    infoDialog?.let { document ->
-        val title = when (document) {
-            "terms" -> "Условия использования"
-            "privacy" -> "Политика конфиденциальности"
-            else -> "Лицензии третьих сторон"
-        }
-        val message = when (document) {
-            "terms" -> "Goblin VPN — клиент для подключения к конфигурациям, предоставленным пользователем. Пользователь отвечает за законность использования импортированных профилей."
-            "privacy" -> "Профили и настройки хранятся на устройстве. Отчёты об ошибках отправляются только после согласия пользователя и проходят обезличивание. Для проверки обновлений и загрузки подписок приложение обращается к соответствующим серверам."
-            else -> "Приложение использует AndroidX и Jetpack Compose, Material Components, OkHttp, Gson, ZXing и Xray Core. Лицензии сторонних компонентов доступны в исходных репозиториях проекта."
-        }
-        AlertDialog(
-            onDismissRequest = { infoDialog = null },
-            title = { Text(title) },
-            text = { Text(message) },
-            confirmButton = {
-                TextButton(onClick = { infoDialog = null }) { Text("Закрыть") }
-            }
-        )
-    }
 }
 
 @Composable
@@ -795,18 +834,18 @@ private fun SchemeSettings(navController: NavHostController) {
         InfoCard("Примечание\nИспользуйте эти схемы для автоматизации через Shortcuts, Tasker или другие приложения. Нажмите на схему, чтобы скопировать.")
         val commands = listOf(
             "ЗАПУСТИТЬ ТУННЕЛЬ" to listOf(
-                "incy://connect" to "",
-                "incy://open" to ""
+                "goblin://connect" to "",
+                "goblin://open" to ""
             ),
-            "ОСТАНОВИТЬ СОЕДИНЕНИЕ" to listOf("incy://disconnect" to "", "incy://dose" to ""),
-            "ПЕРЕКЛЮЧИТЬ СОЕДИНЕНИЕ" to listOf("incy://toggle" to ""),
+            "ОСТАНОВИТЬ СОЕДИНЕНИЕ" to listOf("goblin://disconnect" to "", "goblin://dose" to ""),
+            "ПЕРЕКЛЮЧИТЬ СОЕДИНЕНИЕ" to listOf("goblin://toggle" to ""),
             "ДОБАВИТЬ КОНФИГУРАЦИЮ" to listOf(
-                "incy://import/{base64}" to "Импорт (автоопределение типа)",
-                "incy://add/{url}" to "Добавить по URL"
+                "goblin://import/{base64}" to "Импорт (автоопределение типа)",
+                "goblin://add/{url}" to "Добавить по URL"
             ),
             "МАРШРУТИЗАЦИЯ" to listOf(
-                "incy://routing/add/{base64}" to "Добавить маршруты",
-                "incy://routing/onadd/{base64}" to "Добавить и применить"
+                "goblin://routing/add/{base64}" to "Добавить маршруты",
+                "goblin://routing/onadd/{base64}" to "Добавить и применить"
             )
         )
         commands.forEach { (section, links) ->
@@ -922,7 +961,7 @@ private fun BackupSettings(navController: NavHostController) {
                                     backup.toByteArray(Charsets.UTF_8),
                                     android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING
                                 )
-                                copyToClipboard(context, "Backup link", "incy://import/$encoded")
+                                copyToClipboard(context, "Backup link", "goblin://import/$encoded")
                             },
                             modifier = Modifier.weight(1f),
                             colors = ButtonDefaults.outlinedButtonColors()
@@ -994,7 +1033,7 @@ private fun BackupSettings(navController: NavHostController) {
                         contentDescription = "QR-код резервной копии",
                         modifier = Modifier.size(280.dp)
                     )
-                    Text("Сканируйте код, чтобы импортировать копию через incy://")
+                    Text("Сканируйте код, чтобы импортировать копию через goblin://")
                 }
             },
             confirmButton = {
@@ -1256,7 +1295,7 @@ private fun AppearancePreview() {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("INCY", fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
+                Text("GOBLIN VPN", fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
                 Surface(shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.primary) {
                     Text(
                         "Protected",
@@ -1663,7 +1702,12 @@ private fun ChoiceItem(title: String, selected: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun AppSelectionItem(title: String, selected: Boolean, onSelected: (Boolean) -> Unit) {
+private fun AppSelectionItem(
+    title: String,
+    appIcon: androidx.compose.ui.graphics.ImageBitmap,
+    selected: Boolean,
+    onSelected: (Boolean) -> Unit
+) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(18.dp),
@@ -1676,6 +1720,12 @@ private fun AppSelectionItem(title: String, selected: Boolean, onSelected: (Bool
                 .padding(horizontal = 12.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            Image(
+                bitmap = appIcon,
+                contentDescription = null,
+                modifier = Modifier.size(32.dp)
+            )
+            Spacer(modifier = Modifier.width(12.dp))
             Text(title, modifier = Modifier.weight(1f), fontSize = 14.sp)
             Checkbox(checked = selected, onCheckedChange = null)
         }

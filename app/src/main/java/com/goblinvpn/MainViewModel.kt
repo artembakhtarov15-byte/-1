@@ -2,6 +2,7 @@ package com.goblinvpn
 
 import android.app.Application
 import android.content.Context
+import android.os.Build
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
@@ -28,9 +29,12 @@ data class MainUiState(
     val traffic: String = "Трафик: —",
     val subscriptionProfiles: List<SubscriptionProfile> = emptyList(),
     val expandedSubscriptionIds: Set<String> = emptySet(),
+    val sortServersByPing: Boolean = true,
     val updateAvailable: Boolean = false,
     val updateTag: String = "",
     val updateUrl: String = "",
+    val updateSha256: String = "",
+    val updateChangelog: String = "",
     val updateChecking: Boolean = false
 )
 
@@ -117,6 +121,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.value = _uiState.value.copy(expandedSubscriptionIds = emptySet())
     }
 
+    fun toggleServerSort() {
+        _uiState.value = _uiState.value.copy(sortServersByPing = !_uiState.value.sortServersByPing)
+    }
+
     fun reloadSubscriptions() {
         val subscriptions = SubscriptionStore.load(getApplication())
         val validIds = subscriptions.mapTo(mutableSetOf()) { it.id }
@@ -126,7 +134,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
-    fun importSubscription(name: String, url: String?, payload: String, autoUpdateHours: Int? = null): Int {
+    fun importSubscription(
+        name: String,
+        url: String?,
+        payload: String,
+        autoUpdateHours: Int? = null,
+        usage: SubscriptionUsage? = null
+    ): Int {
         val servers = SubscriptionParser.decodeAndParse(payload)
         if (servers.isEmpty()) return 0
         val activeUri = preferences.getString(SELECTED_PROFILE, "").orEmpty()
@@ -140,7 +154,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             url = url,
             servers = servers,
             activeServerId = activeServerId,
-            expiresAt = existing?.expiresAt,
+            expiresAt = usage?.expiresAt ?: existing?.expiresAt,
+            trafficUsedBytes = usage?.usedBytes ?: existing?.trafficUsedBytes,
+            trafficTotalBytes = usage?.totalBytes ?: existing?.trafficTotalBytes,
             autoUpdateHours = autoUpdateHours ?: existing?.autoUpdateHours
         )
         val profiles = (_uiState.value.subscriptionProfiles.filterNot { it.id == profile.id } + profile)
@@ -178,18 +194,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (_uiState.value.updateChecking) return
         val preferences = getApplication<Application>().getSharedPreferences(MAIN_PREFS, Context.MODE_PRIVATE)
         val lastTag = preferences.getString("latest_tag", "").orEmpty()
+        val skippedTag = preferences.getString("skipped_update_tag", "").orEmpty()
         val now = System.currentTimeMillis()
         val lastCheck = preferences.getLong("last_update_check_millis", 0L)
         if (!force && lastTag.isNotBlank() && now - lastCheck < 6 * 60 * 60 * 1000L) {
-            val current = getApplication<Application>().packageManager
-                .getPackageInfo(getApplication<Application>().packageName, 0)
-                .versionName.orEmpty()
-            if (isNewerVersion(lastTag.removePrefix("v"), current)) {
+            val application = getApplication<Application>()
+            val packageInfo = application.packageManager.getPackageInfo(application.packageName, 0)
+            val currentName = packageInfo.versionName.orEmpty()
+            val latestCode = preferences.getLong("latest_version_code", -1L)
+            if (lastTag != skippedTag && isNewer(latestCode, lastTag, appVersionCode(packageInfo), currentName)) {
                 val apkUrl = preferences.getString("latest_apk_url", "").orEmpty()
                 _uiState.value = _uiState.value.copy(
                     updateAvailable = true,
                     updateTag = lastTag,
-                    updateUrl = apkUrl
+                    updateUrl = apkUrl,
+                    updateSha256 = preferences.getString("latest_apk_sha256", "").orEmpty(),
+                    updateChangelog = preferences.getString("latest_changelog", "").orEmpty()
                 )
             }
             return
@@ -208,28 +228,64 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (!response.isSuccessful) throw IllegalStateException("GitHub ответил ${response.code}")
                 val root = JsonParser.parseString(body).asJsonObject
                 val tag = root.get("tag_name")?.asString.orEmpty()
+                val releaseBody = root.get("body")?.asString.orEmpty()
                 val assets = root.getAsJsonArray("assets")
-                val apkUrl = assets?.firstOrNull { asset ->
+                val apkAsset = assets?.firstOrNull { asset ->
                     asset.asJsonObject.get("name")?.asString?.endsWith(".apk") == true
-                }?.asJsonObject?.get("browser_download_url")?.asString.orEmpty()
+                }?.asJsonObject
+                val apkUrl = apkAsset?.get("browser_download_url")?.asString.orEmpty()
+                val checksumAsset = assets?.firstOrNull { asset ->
+                    asset.asJsonObject.get("name")?.asString?.endsWith(".apk.sha256") == true
+                }?.asJsonObject
+                val checksumUrl = checksumAsset?.get("browser_download_url")?.asString.orEmpty()
+                var checksum = Regex("(?i)\\b[0-9a-f]{64}\\b").find(releaseBody)?.value.orEmpty()
+                if (checksum.isBlank() && checksumUrl.isNotBlank()) {
+                    checksum = runCatching {
+                        OkHttpClient().newCall(Request.Builder().url(checksumUrl).build()).execute()
+                            .use { response ->
+                                if (response.isSuccessful) {
+                                    Regex("(?i)\\b[0-9a-f]{64}\\b")
+                                        .find(response.body.string())?.value.orEmpty()
+                                } else ""
+                            }
+                    }.getOrDefault("")
+                }
+                val releaseCode = Regex("(?i)versionCode\\s*[:=]?\\s*(\\d+)")
+                    .find(releaseBody)?.groupValues?.getOrNull(1)?.toLongOrNull() ?: -1L
+                val changelog = releaseBody.lineSequence()
+                    .filterNot { line ->
+                        line.contains("sha-256", ignoreCase = true) ||
+                            Regex("(?i)\\b[0-9a-f]{64}\\b").containsMatchIn(line)
+                    }
+                    .joinToString("\n")
+                    .trim()
 
-                val current = getApplication<Application>().packageManager
-                    .getPackageInfo(getApplication<Application>().packageName, 0)
-                    .versionName.orEmpty()
+                val application = getApplication<Application>()
+                val packageInfo = application.packageManager.getPackageInfo(application.packageName, 0)
+                val currentName = packageInfo.versionName.orEmpty()
+                val currentCode = appVersionCode(packageInfo)
                 preferences.edit()
                     .putString("latest_tag", tag)
                     .putString("latest_apk_url", apkUrl)
+                    .putString("latest_apk_sha256", checksum)
+                    .putString("latest_changelog", changelog)
+                    .putLong("latest_version_code", releaseCode)
                     .putLong("last_update_check_millis", System.currentTimeMillis())
                     .apply()
-                if (isNewerVersion(tag.removePrefix("v"), current)) tag to apkUrl else "" to ""
-            }.getOrElse { "" to "" }
+                val skipped = preferences.getString("skipped_update_tag", "").orEmpty()
+                if (tag != skipped && isNewer(releaseCode, tag, currentCode, currentName)) {
+                    UpdateCandidate(tag, apkUrl, checksum, changelog)
+                } else null
+            }.getOrElse { null }
 
             withContext(Dispatchers.Main) {
                 _uiState.value = _uiState.value.copy(
                     updateChecking = false,
-                    updateAvailable = result.first.isNotBlank() && result.second.isNotBlank(),
-                    updateTag = result.first,
-                    updateUrl = result.second
+                    updateAvailable = result != null && result.apkUrl.isNotBlank(),
+                    updateTag = result?.tag.orEmpty(),
+                    updateUrl = result?.apkUrl.orEmpty(),
+                    updateSha256 = result?.sha256.orEmpty(),
+                    updateChangelog = result?.changelog.orEmpty()
                 )
             }
         }
@@ -237,6 +293,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun dismissUpdate() {
         _uiState.value = _uiState.value.copy(updateAvailable = false)
+    }
+
+    fun skipUpdate() {
+        val tag = _uiState.value.updateTag
+        if (tag.isNotBlank()) preferences.edit().putString("skipped_update_tag", tag).apply()
+        dismissUpdate()
     }
 
     private fun isNewerVersion(latest: String, current: String): Boolean {
@@ -250,11 +312,50 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return false
     }
 
-    fun updateServerPing(profileId: String, serverId: String, pingMs: Int) {
+    private fun isNewer(latestCode: Long, latestName: String, currentCode: Long, currentName: String): Boolean {
+        return if (latestCode > 0) latestCode > currentCode
+        else isNewerVersion(latestName.removePrefix("v"), currentName)
+    }
+
+    private fun appVersionCode(info: android.content.pm.PackageInfo): Long =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode else info.versionCode.toLong()
+
+    private data class UpdateCandidate(
+        val tag: String,
+        val apkUrl: String,
+        val sha256: String,
+        val changelog: String
+    )
+
+    fun updateServerPing(profileId: String, serverId: String, pingMs: Int?) {
         val profiles = _uiState.value.subscriptionProfiles.map { profile ->
             if (profile.id != profileId) profile else profile.copy(
                 servers = profile.servers.map { server ->
                     if (server.id == serverId) server.copy(pingMs = pingMs) else server
+                }
+            )
+        }
+        _uiState.value = _uiState.value.copy(subscriptionProfiles = profiles)
+        SubscriptionStore.save(getApplication(), profiles)
+    }
+
+    fun updateServerPings(profileId: String, pings: Map<String, Int>) {
+        val profiles = _uiState.value.subscriptionProfiles.map { profile ->
+            if (profile.id != profileId) profile else profile.copy(
+                servers = profile.servers.map { server ->
+                    pings[server.id]?.let { server.copy(pingMs = it) } ?: server
+                }
+            )
+        }
+        _uiState.value = _uiState.value.copy(subscriptionProfiles = profiles)
+        SubscriptionStore.save(getApplication(), profiles)
+    }
+
+    fun toggleServerFavorite(profileId: String, serverId: String) {
+        val profiles = _uiState.value.subscriptionProfiles.map { profile ->
+            if (profile.id != profileId) profile else profile.copy(
+                servers = profile.servers.map { server ->
+                    if (server.id == serverId) server.copy(isFavorite = !server.isFavorite) else server
                 }
             )
         }

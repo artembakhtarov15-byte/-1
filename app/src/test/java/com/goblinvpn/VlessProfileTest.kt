@@ -55,7 +55,7 @@ class VlessProfileTest {
         val servers = SubscriptionParser.decodeAndParse(encoded)
 
         assertEquals(2, servers.size)
-        assertTrue(servers.any { it.flag == "🇫🇷" || it.countryCode == "FR" })
+        assertTrue(servers.any { it.flagEmoji == "🇫🇷" || it.countryCode == "FR" })
         assertTrue(servers.any { it.protocolLabel.contains("HYSTERIA") })
     }
 
@@ -69,9 +69,20 @@ class VlessProfileTest {
 
         assertEquals(1, servers.size)
         assertEquals("FR", servers.single().countryCode)
-        assertEquals("🇫🇷", servers.single().flag)
+        assertEquals("🇫🇷", servers.single().flagEmoji)
         assertEquals("VLESS | WS | TLS", servers.single().protocolLabel)
         assertTrue(servers.single().name.contains("France"))
+    }
+
+    @Test
+    fun keepsValidSubscriptionEntriesAndCountsMalformedOnes() {
+        val payload = listOf(
+            "vless://550e8400-e29b-41d4-a716-446655440000@valid.example.com:443#Valid",
+            "vless://broken-config"
+        ).joinToString("\n")
+
+        assertEquals(2, SubscriptionParser.candidateCount(payload))
+        assertEquals(1, SubscriptionParser.decodeAndParse(payload).size)
     }
 
     @Test
@@ -81,7 +92,7 @@ class VlessProfileTest {
         ).single()
 
         assertEquals("Автовыбор", hysteria.name)
-        assertEquals("🔵", hysteria.flag)
+        assertEquals("🔵", hysteria.flagEmoji)
         assertTrue(hysteria.protocolLabel.startsWith("HYSTERIA2 | HYSTERIA"))
         assertTrue(hysteria.protocolLabel.endsWith("TLS | JSON"))
     }
@@ -93,7 +104,21 @@ class VlessProfileTest {
         ).single()
 
         assertEquals("JP", server.countryCode)
-        assertEquals("🇯🇵", server.flag)
+        assertEquals("🇯🇵", server.flagEmoji)
+    }
+
+    @Test
+    fun parsesSubscriptionUserInfoQuotaAndExpiry() {
+        val usage = SubscriptionParser.parseUserInfo(
+            "upload=1024; download=2048; total=8192; expire=1900000000"
+        )
+
+        assertNotNull(usage)
+        assertEquals(1024L, usage!!.uploadBytes)
+        assertEquals(2048L, usage.downloadBytes)
+        assertEquals(3072L, usage.usedBytes)
+        assertEquals(8192L, usage.totalBytes)
+        assertNotNull(usage.expiresAt)
     }
 
     @Test
@@ -115,7 +140,7 @@ class VlessProfileTest {
             XrayRuntimeOptions(
                 socksPort = 20808,
                 socksAuthEnabled = true,
-                socksUsername = "incy_test",
+                socksUsername = "goblin_test",
                 socksPassword = "secret",
                 sniffing = false,
                 muxEnabled = true
@@ -124,7 +149,7 @@ class VlessProfileTest {
 
         assertTrue(config.contains("\"port\": 20808"))
         assertTrue(config.contains("\"auth\": \"password\""))
-        assertTrue(config.contains("\"user\": \"incy_test\""))
+        assertTrue(config.contains("\"user\": \"goblin_test\""))
         assertTrue(config.contains("\"enabled\": false"))
         assertTrue(config.contains("\"enabled\": true"))
     }

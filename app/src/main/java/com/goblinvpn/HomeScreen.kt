@@ -11,6 +11,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -53,14 +54,22 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.util.Locale
 
 private val HomeDarkColors = darkColorScheme(
     primary = Color(0xFF9AFF5A),
@@ -91,19 +100,22 @@ fun HomeScreen(
     onToggleVpn: () -> Unit,
     onUpdateNow: () -> Unit,
     onDismissUpdate: () -> Unit,
+    onSkipUpdate: () -> Unit,
     onClipboardImport: () -> Unit,
     onScanQr: () -> Unit,
     onPing: () -> Unit,
+    onPingAll: (String) -> Unit,
     onRefreshSubscription: () -> Unit,
     onSelectProfile: (String) -> Unit,
     onToggleSubscription: (String) -> Unit,
     onCollapseSubscriptions: () -> Unit,
     onSelectServer: (String, String) -> Unit,
+    onToggleServerSort: () -> Unit,
+    onToggleServerFavorite: (String, String) -> Unit,
     onDeleteProfile: () -> Unit,
     onResetProfile: () -> Unit,
     onEditProfile: (String) -> Unit
 ) {
-    var detailsExpanded by rememberSaveable { mutableStateOf(false) }
     var profileMenuExpanded by rememberSaveable { mutableStateOf(false) }
     var addDialogExpanded by rememberSaveable { mutableStateOf(false) }
     var importText by rememberSaveable { mutableStateOf("") }
@@ -193,14 +205,15 @@ fun HomeScreen(
                 ProfileCard(
                     state = state,
                     compact = compact,
-                    detailsExpanded = detailsExpanded,
                     profileMenuExpanded = profileMenuExpanded,
-                    onDetailsExpanded = { detailsExpanded = it },
                     onProfileMenuExpanded = { profileMenuExpanded = it },
                     onSelectProfile = onSelectProfile,
+                    onPingAll = onPingAll,
                     onToggleSubscription = onToggleSubscription,
                     onCollapseSubscriptions = onCollapseSubscriptions,
                     onSelectServer = onSelectServer,
+                    onToggleServerSort = onToggleServerSort,
+                    onToggleServerFavorite = onToggleServerFavorite,
                     onPing = onPing,
                     onRefreshSubscription = onRefreshSubscription,
                     onDeleteProfile = onDeleteProfile,
@@ -236,13 +249,35 @@ fun HomeScreen(
                     onDismissRequest = onDismissUpdate,
                     title = { Text("Доступна новая версия") },
                     text = {
-                        Text("Goblin VPN ${state.updateTag} готова к установке. Скачать и обновить приложение прямо сейчас?")
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text("Goblin VPN ${state.updateTag} готова к установке.")
+                            if (state.updateChangelog.isNotBlank()) {
+                                Text(
+                                    state.updateChangelog.take(900),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontSize = 13.sp
+                                )
+                            }
+                            if (state.updateSha256.length != 64) {
+                                Text(
+                                    "Checksum SHA-256 недоступен. Установка отключена для защиты приложения.",
+                                    color = MaterialTheme.colorScheme.error,
+                                    fontSize = 12.sp
+                                )
+                            }
+                        }
                     },
                     confirmButton = {
-                        TextButton(onClick = onUpdateNow) { Text("Обновить") }
+                        TextButton(
+                            onClick = onUpdateNow,
+                            enabled = state.updateSha256.matches(Regex("(?i)[0-9a-f]{64}"))
+                        ) { Text("Обновить") }
                     },
                     dismissButton = {
-                        TextButton(onClick = onDismissUpdate) { Text("Позже") }
+                        Row {
+                            TextButton(onClick = onDismissUpdate) { Text("Позже") }
+                            TextButton(onClick = onSkipUpdate) { Text("Пропустить версию") }
+                        }
                     }
                 )
             }
@@ -284,6 +319,12 @@ private fun CentralPowerButton(
         ),
         label = "pulse"
     )
+    val connectingRotation by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(tween(1100, easing = LinearEasing)),
+        label = "connecting-rotation"
+    )
 
     val glowColor by animateColorAsState(
         targetValue = if (connected) Color(0xFF5FE17A) else if (connecting) Color(0xFFB9E86B) else Color(0xFF2E5E3E),
@@ -320,14 +361,67 @@ private fun CentralPowerButton(
                 .clickable(onClick = onClick),
             contentAlignment = Alignment.Center
         ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(
-                    text = if (connected) "✓" else "⏻",
-                    color = if (connected) Color.White else Color(0xFFF3F8F4),
-                    fontSize = if (compact) 46.sp else 52.sp,
-                    fontWeight = FontWeight.Bold,
-                    lineHeight = (if (compact) 46 else 52).sp
+            Canvas(
+                modifier = Modifier
+                    .size(56.dp)
+                    .semantics {
+                        contentDescription = when {
+                            connected -> "VPN подключён"
+                            connecting -> "VPN подключается"
+                            else -> "Подключить VPN"
+                        }
+                    }
+            ) {
+                val strokeWidth = 4.dp.toPx()
+                val shield = Path().apply {
+                    moveTo(size.width * 0.5f, size.height * 0.05f)
+                    lineTo(size.width * 0.88f, size.height * 0.19f)
+                    lineTo(size.width * 0.84f, size.height * 0.57f)
+                    cubicTo(size.width * 0.81f, size.height * 0.76f, size.width * 0.66f, size.height * 0.91f, size.width * 0.5f, size.height * 0.97f)
+                    cubicTo(size.width * 0.34f, size.height * 0.91f, size.width * 0.19f, size.height * 0.76f, size.width * 0.16f, size.height * 0.57f)
+                    lineTo(size.width * 0.12f, size.height * 0.19f)
+                    close()
+                }
+                val iconColor = if (connected || connecting) {
+                    Color(0xFFB8E986)
+                } else {
+                    Color(0xFF07140B).copy(alpha = 0.85f)
+                }
+                drawPath(
+                    path = shield,
+                    color = iconColor,
+                    style = Stroke(strokeWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)
                 )
+                if (connected) {
+                    val checkmark = Path().apply {
+                        moveTo(size.width * 0.32f, size.height * 0.53f)
+                        lineTo(size.width * 0.45f, size.height * 0.66f)
+                        lineTo(size.width * 0.69f, size.height * 0.39f)
+                    }
+                    drawPath(
+                        checkmark,
+                        iconColor,
+                        style = Stroke(strokeWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    )
+                } else {
+                    val arcSize = size.minDimension * 0.34f
+                    drawArc(
+                        color = iconColor,
+                        startAngle = if (connecting) connectingRotation else 135f,
+                        sweepAngle = 270f,
+                        useCenter = false,
+                        topLeft = androidx.compose.ui.geometry.Offset((size.width - arcSize) / 2f, size.height * 0.39f),
+                        size = androidx.compose.ui.geometry.Size(arcSize, arcSize),
+                        style = Stroke(strokeWidth, cap = StrokeCap.Round)
+                    )
+                    drawLine(
+                        color = iconColor,
+                        start = androidx.compose.ui.geometry.Offset(size.width * 0.5f, size.height * 0.32f),
+                        end = androidx.compose.ui.geometry.Offset(size.width * 0.5f, size.height * 0.52f),
+                        strokeWidth = strokeWidth,
+                        cap = StrokeCap.Round
+                    )
+                }
             }
         }
     }
@@ -337,16 +431,17 @@ private fun CentralPowerButton(
 private fun ProfileCard(
     state: MainUiState,
     compact: Boolean,
-    detailsExpanded: Boolean,
     profileMenuExpanded: Boolean,
-    onDetailsExpanded: (Boolean) -> Unit,
     onProfileMenuExpanded: (Boolean) -> Unit,
     onSelectProfile: (String) -> Unit,
     onPing: () -> Unit,
+    onPingAll: (String) -> Unit,
     onRefreshSubscription: () -> Unit,
     onToggleSubscription: (String) -> Unit,
     onCollapseSubscriptions: () -> Unit,
     onSelectServer: (String, String) -> Unit,
+    onToggleServerSort: () -> Unit,
+    onToggleServerFavorite: (String, String) -> Unit,
     onDeleteProfile: () -> Unit,
     onResetProfile: () -> Unit,
     onEditProfile: (String) -> Unit
@@ -369,20 +464,26 @@ private fun ProfileCard(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = if (subscriptionExpanded) "⌄" else "›",
+                Canvas(
                     modifier = Modifier
-                        .clickable {
-                            if (subscription != null) {
-                                onToggleSubscription(subscription.id)
-                            } else {
-                                onDetailsExpanded(!detailsExpanded)
-                            }
+                        .size(24.dp)
+                        .rotate(if (subscriptionExpanded) 90f else 0f)
+                        .clickable(enabled = subscription != null) {
+                            subscription?.let { onToggleSubscription(it.id) }
                         }
-                        .padding(end = 8.dp),
-                    color = Color(0xFFBFD0C1),
-                    fontSize = 20.sp
-                )
+                        .padding(end = 6.dp)
+                ) {
+                    val chevron = Path().apply {
+                        moveTo(size.width * 0.38f, size.height * 0.2f)
+                        lineTo(size.width * 0.68f, size.height * 0.5f)
+                        lineTo(size.width * 0.38f, size.height * 0.8f)
+                    }
+                    drawPath(
+                        chevron,
+                        Color(0xFFBFD0C1),
+                        style = Stroke(2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    )
+                }
                 Text("🔥", fontSize = 15.sp)
                 Spacer(modifier = Modifier.width(7.dp))
                 Column(modifier = Modifier.weight(1f)) {
@@ -464,13 +565,22 @@ private fun ProfileCard(
                     )
                     Text("↗", color = Color(0xFF9AFF5A), fontSize = 16.sp)
                 }
-                if (detailsExpanded) {
+                val usedBytes = subscription?.trafficUsedBytes
+                val totalBytes = subscription?.trafficTotalBytes
+                if (usedBytes != null || subscription?.expiresAt != null) {
                     Spacer(modifier = Modifier.height(8.dp))
+                    val remaining = if (totalBytes != null && usedBytes != null) {
+                        "Остаток: ${formatTrafficBytes((totalBytes - usedBytes).coerceAtLeast(0L))} из ${formatTrafficBytes(totalBytes)}"
+                    } else {
+                        null
+                    }
                     Text(
-                        text = "⚙ Управляйте профилем через меню. 👥 Подключённые приложения настраиваются в экране прокси.",
-                        color = Color(0xFF829386),
-                        fontSize = 10.sp,
-                        lineHeight = 14.sp
+                        text = listOfNotNull(
+                            remaining,
+                            subscription.expiresAt?.let { "Истекает: $it" }
+                        ).joinToString(" · "),
+                        color = Color(0xFF9FB0A1),
+                        fontSize = 11.sp
                     )
                 }
             }
@@ -479,13 +589,67 @@ private fun ProfileCard(
                 if (subscription != null) {
                     Column {
                         HorizontalDivider(color = Color(0xFF263A2C))
-                        LazyColumn(modifier = Modifier.heightIn(max = 300.dp)) {
-                            items(subscription.servers, key = { it.id }) { server ->
-                                ServerRow(
-                                    server = server,
-                                    selected = server.id == subscription.activeServerId,
-                                    onClick = { onSelectServer(subscription.id, server.id) }
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = if (state.sortServersByPing) "Сортировать: пинг" else "Сортировать: страна",
+                                modifier = Modifier.clickable(onClick = onToggleServerSort),
+                                color = Color(0xFF9FB0A1),
+                                fontSize = 11.sp
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                                Text(
+                                    text = "Проверить все",
+                                    modifier = Modifier.clickable { onPingAll(subscription.id) },
+                                    color = Color(0xFFB8E986),
+                                    fontSize = 11.sp
                                 )
+                                Text(
+                                    text = "Скрыть все",
+                                    modifier = Modifier.clickable(onClick = onCollapseSubscriptions),
+                                    color = Color(0xFF9AFF5A),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
+                        if (subscription.servers.isEmpty()) {
+                            Text(
+                                text = "Подписка не содержит доступных серверов",
+                                color = Color(0xFF9FB0A1),
+                                fontSize = 12.sp,
+                                modifier = Modifier.fillMaxWidth().padding(16.dp)
+                            )
+                        } else {
+                            val sortedServers = if (state.sortServersByPing) {
+                                subscription.servers.sortedWith(
+                                    compareByDescending<ServerItem> { it.isFavorite }
+                                        .thenBy { it.pingMs?.takeIf { ping -> ping >= 0 } ?: Int.MAX_VALUE }
+                                )
+                            } else {
+                                subscription.servers.sortedWith(
+                                    compareByDescending<ServerItem> { it.isFavorite }
+                                        .thenBy { it.countryCode ?: "ZZ" }
+                                        .thenBy { it.name.lowercase() }
+                                )
+                            }
+                            LazyColumn(modifier = Modifier.heightIn(max = 300.dp)) {
+                                items(sortedServers, key = { it.id }) { server ->
+                                    ServerRow(
+                                        server = server,
+                                        selected = server.id == subscription.activeServerId,
+                                        onClick = { onSelectServer(subscription.id, server.id) },
+                                        onToggleFavorite = {
+                                            onToggleServerFavorite(subscription.id, server.id)
+                                        }
+                                    )
+                                    if (server.id != sortedServers.lastOrNull()?.id) {
+                                        HorizontalDivider(color = Color(0xFF263A2C).copy(alpha = 0.65f))
+                                    }
+                                }
                             }
                         }
                     }
@@ -496,7 +660,12 @@ private fun ProfileCard(
 }
 
 @Composable
-private fun ServerRow(server: ServerItem, selected: Boolean, onClick: () -> Unit) {
+private fun ServerRow(
+    server: ServerItem,
+    selected: Boolean,
+    onClick: () -> Unit,
+    onToggleFavorite: () -> Unit
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -505,7 +674,7 @@ private fun ServerRow(server: ServerItem, selected: Boolean, onClick: () -> Unit
             .padding(horizontal = 12.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(server.flag ?: "🌐", fontSize = 21.sp)
+        Text(server.flagEmoji ?: "🌐", fontSize = 21.sp)
         Spacer(modifier = Modifier.width(10.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
@@ -526,13 +695,41 @@ private fun ServerRow(server: ServerItem, selected: Boolean, onClick: () -> Unit
         }
         if (server.pingMs != null) {
             Spacer(modifier = Modifier.width(6.dp))
-            Text("${server.pingMs} ms", color = Color(0xFFB6C9BA), fontSize = 10.sp)
+            val pingColor = when {
+                server.pingMs < 0 -> Color(0xFFFF7474)
+                server.pingMs < 150 -> Color(0xFF7CE38B)
+                server.pingMs < 300 -> Color(0xFFFFD166)
+                else -> Color(0xFFFF7474)
+            }
+            Text(
+                if (server.pingMs < 0) "таймаут" else "${server.pingMs} ms",
+                color = pingColor,
+                fontSize = 10.sp
+            )
         }
+        Text(
+            text = if (server.isFavorite) "★" else "☆",
+            modifier = Modifier.clickable(onClick = onToggleFavorite).padding(horizontal = 4.dp),
+            color = if (server.isFavorite) Color(0xFF9AFF5A) else Color(0xFF8FA898),
+            fontSize = 17.sp
+        )
         if (selected) {
             Spacer(modifier = Modifier.width(6.dp))
             Text("✓", color = Color(0xFF7CE38B), fontSize = 18.sp, fontWeight = FontWeight.Bold)
         }
     }
+}
+
+private fun formatTrafficBytes(bytes: Long): String {
+    val units = listOf("B", "KB", "MB", "GB", "TB")
+    var value = bytes.toDouble()
+    var unitIndex = 0
+    while (value >= 1024 && unitIndex < units.lastIndex) {
+        value /= 1024
+        unitIndex++
+    }
+    return if (unitIndex == 0) "${value.toLong()} ${units[unitIndex]}"
+    else "%.1f %s".format(Locale.getDefault(), value, units[unitIndex])
 }
 
 @Composable

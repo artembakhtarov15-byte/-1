@@ -29,6 +29,7 @@ class SettingsViewModel(private val repository: SettingsRepository) : ViewModel(
     fun setAutoConnect(enabled: Boolean) = repository.setAutoConnect(enabled)
     fun setBlockIpv6(enabled: Boolean) = repository.setBlockIpv6(enabled)
     fun setAutoRefreshSubscription(enabled: Boolean) = repository.setAutoRefreshSubscription(enabled)
+    fun setSubscriptionRefreshHours(hours: Int) = repository.setSubscriptionRefreshHours(hours)
     fun setDns(primary: String, secondary: String) = repository.setDns(primary, secondary)
     fun setProvider(provider: String) = repository.setProvider(provider)
     fun setPingProvider(provider: String) = repository.setPingProvider(provider)
