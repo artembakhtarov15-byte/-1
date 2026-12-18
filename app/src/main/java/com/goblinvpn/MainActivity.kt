@@ -66,6 +66,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.collect
 
 class MainActivity : AppCompatActivity() {
+    private class UpdateDownloadFailure(
+        val messageResource: Int,
+        val argument: String? = null
+    ) : Exception()
+
     companion object {
         const val ACTION_OPEN_SUPPORT = "com.goblinvpn.action.OPEN_SUPPORT"
         const val ACTION_CHECK_UPDATES = "com.goblinvpn.action.CHECK_UPDATES"
@@ -73,6 +78,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private lateinit var profileStore: ProfileStore
+    private var pendingIntentForUnlock: Intent? = null
+    private var pendingAutoConnectForUnlock = false
+    private var pendingCrashConsent = false
     private val mainViewModel: MainViewModel by viewModels()
     private val settingsViewModel: SettingsViewModel by viewModels {
         SettingsViewModelFactory(SettingsRepository(applicationContext))
@@ -206,49 +214,56 @@ class MainActivity : AppCompatActivity() {
             val settingsState by settingsViewModel.uiState.collectAsState()
             val compact = settingsState.connectionStyle == "Компактный"
             GoblinHomeTheme {
-                HomeScreen(
-                    state = mainState,
-                    compact = compact,
-                    amoled = settingsState.amoledBlack,
-                    onOpenSettings = ::showSettings,
-                    onOpenAdd = { },
-                    onToggleVpn = {
-                        if (XrayEngine.isRunning) stopVpn() else requestVpnPermission()
-                    },
-                    onClipboardImport = ::importFromClipboard,
-                    onScanQr = {
-                        qrScanner.launch(
-                            ScanOptions()
-                                .setPrompt("Наведите камеру на QR-код VLESS")
-                                .setBeepEnabled(true)
-                                .setOrientationLocked(true)
-                        )
-                    },
-                    onPing = ::checkVpnPing,
-                    onPingAll = ::checkAllSubscriptionServers,
-                    onRefreshSubscription = ::refreshSavedSubscription,
-                    onSelectProfile = mainViewModel::selectProfile,
-                    onToggleSubscription = mainViewModel::toggleSubscriptionExpand,
-                    onCollapseSubscriptions = mainViewModel::collapseAllSubscriptions,
-                    onSelectServer = mainViewModel::selectServer,
-                    onToggleServerSort = mainViewModel::toggleServerSort,
-                    onToggleServerFavorite = mainViewModel::toggleServerFavorite,
-                    onDeleteProfile = ::deleteSelectedProfile,
-                    onUpdateNow = {
-                        val update = mainState
-                        mainViewModel.dismissUpdate()
-                        startVerifiedApkDownload(update.updateUrl, update.updateSha256, update.updateTag)
-                    },
-                    onDismissUpdate = mainViewModel::dismissUpdate,
-                    onSkipUpdate = mainViewModel::skipUpdate,
-                    onResetProfile = {
-                        getSharedPreferences("goblin_app", MODE_PRIVATE).edit()
-                            .remove("selected_profile_uri")
-                            .apply()
-                        mainViewModel.refreshProfiles()
-                    },
-                    onEditProfile = ::importDeepLinkValue
-                )
+                AppLockGate(onUnlocked = ::processPendingIntentAfterUnlock) {
+                    HomeScreen(
+                        state = mainState,
+                        compact = compact,
+                        amoled = settingsState.amoledBlack,
+                        onOpenSettings = ::showSettings,
+                        onOpenAdd = { },
+                        onToggleVpn = {
+                            if (XrayEngine.isRunning) stopVpn() else requestVpnPermission()
+                        },
+                        onClipboardImport = ::importFromClipboard,
+                        onScanQr = {
+                            qrScanner.launch(
+                                ScanOptions()
+                                    .setPrompt("Наведите камеру на QR-код VLESS")
+                                    .setBeepEnabled(true)
+                                    .setOrientationLocked(true)
+                            )
+                        },
+                        onPing = ::checkVpnPing,
+                        onPingAll = ::checkAllSubscriptionServers,
+                        onRefreshSubscription = ::refreshSavedSubscription,
+                        onSelectProfile = mainViewModel::selectProfile,
+                        onToggleSubscription = mainViewModel::toggleSubscriptionExpand,
+                        onCollapseSubscriptions = mainViewModel::collapseAllSubscriptions,
+                        onSelectServer = mainViewModel::selectServer,
+                        onToggleServerSort = mainViewModel::toggleServerSort,
+                        onToggleServerFavorite = mainViewModel::toggleServerFavorite,
+                        onCopyServerConfig = ::copyServerConfig,
+                        onShareServerConfig = ::shareServerConfig,
+                        onDeleteServer = { profileId, serverId ->
+                            if (mainViewModel.deleteSubscriptionServer(profileId, serverId)) stopVpn()
+                        },
+                        onDeleteProfile = ::deleteSelectedProfile,
+                        onUpdateNow = {
+                            val update = mainState
+                            mainViewModel.dismissUpdate()
+                            startVerifiedApkDownload(update.updateUrl, update.updateSha256, update.updateTag)
+                        },
+                        onDismissUpdate = mainViewModel::dismissUpdate,
+                        onSkipUpdate = mainViewModel::skipUpdate,
+                        onResetProfile = {
+                            getSharedPreferences("goblin_app", MODE_PRIVATE).edit()
+                                .remove("selected_profile_uri")
+                                .apply()
+                            mainViewModel.refreshProfiles()
+                        },
+                        onEditProfile = ::importDeepLinkValue
+                    )
+                }
             }
         }
         if (!ReleaseIntegrity.expectedReleaseCertificateMatches(this)) {
@@ -260,7 +275,7 @@ class MainActivity : AppCompatActivity() {
         if (!CrashReporter.consentEnabled(this) &&
             getSharedPreferences("goblin_privacy", MODE_PRIVATE).getBoolean("consent_asked", false).not()
         ) {
-            showCrashConsent()
+            if (AppLockSession.locked) pendingCrashConsent = true else showCrashConsent()
         }
 
         profileStore = ProfileStore(this)
@@ -270,17 +285,17 @@ class MainActivity : AppCompatActivity() {
             }
         }
         mainViewModel.checkForUpdate()
-        handleSettingsAction(intent.action)
 
         refreshProfiles()
         refreshStatus()
-        handleIncomingIntent(intent)
-        if (savedInstanceState == null &&
-            intent.action == Intent.ACTION_MAIN &&
-            getSharedPreferences("goblin_app", MODE_PRIVATE).getBoolean("auto_connect", false) &&
-            !XrayEngine.isRunning
-        ) {
-            uiHandler.post { requestVpnPermission() }
+        if (AppLockSession.locked) {
+            pendingIntentForUnlock = intent
+            pendingAutoConnectForUnlock = savedInstanceState == null &&
+                intent.action == Intent.ACTION_MAIN &&
+                getSharedPreferences("goblin_app", MODE_PRIVATE).getBoolean("auto_connect", false)
+        } else {
+            dispatchAppIntent(intent)
+            maybeAutoConnect(savedInstanceState == null && intent.action == Intent.ACTION_MAIN)
         }
         uiHandler.postDelayed(trafficTask, 3000)
         val filter = IntentFilter(GoblinVpnService.ACTION_STATUS)
@@ -301,13 +316,44 @@ class MainActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleSettingsAction(intent.action)
-        handleIncomingIntent(intent)
+        if (AppLockSession.locked) {
+            pendingIntentForUnlock = intent
+            pendingAutoConnectForUnlock = false
+        } else {
+            dispatchAppIntent(intent)
+        }
     }
 
     override fun onResume() {
         super.onResume()
         if (::profileStore.isInitialized) mainViewModel.reloadSubscriptions()
+    }
+
+    private fun dispatchAppIntent(intent: Intent) {
+        handleSettingsAction(intent.action)
+        handleIncomingIntent(intent)
+    }
+
+    private fun processPendingIntentAfterUnlock() {
+        val pendingIntent = pendingIntentForUnlock
+        val shouldAutoConnect = pendingAutoConnectForUnlock
+        pendingIntentForUnlock = null
+        pendingAutoConnectForUnlock = false
+        if (pendingCrashConsent) {
+            pendingCrashConsent = false
+            showCrashConsent()
+        }
+        pendingIntent?.let(::dispatchAppIntent)
+        if (shouldAutoConnect) maybeAutoConnect(true)
+    }
+
+    private fun maybeAutoConnect(isInitialLaunch: Boolean) {
+        if (isInitialLaunch &&
+            getSharedPreferences("goblin_app", MODE_PRIVATE).getBoolean("auto_connect", false) &&
+            !XrayEngine.isRunning
+        ) {
+            uiHandler.post { requestVpnPermission() }
+        }
     }
 
     private fun handleIncomingIntent(intent: Intent) {
@@ -546,6 +592,20 @@ class MainActivity : AppCompatActivity() {
         if (value.isBlank()) {
             Toast.makeText(this, "Буфер обмена пуст", Toast.LENGTH_LONG).show()
             return
+        }
+
+        private fun copyServerConfig(server: ServerItem) {
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newPlainText("Goblin VPN server config", server.rawConfig))
+            Toast.makeText(this, getString(R.string.server_config_copied), Toast.LENGTH_SHORT).show()
+        }
+
+        private fun shareServerConfig(server: ServerItem) {
+            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, server.rawConfig)
+            }
+            startActivity(Intent.createChooser(shareIntent, getString(R.string.server_share_config)))
         }
         importDeepLinkValue(value)
     }
@@ -1047,10 +1107,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun startVerifiedApkDownload(url: String, expectedSha256: String, tag: String) {
         if (url.isBlank() || !expectedSha256.matches(Regex("(?i)[0-9a-f]{64}"))) {
-            Toast.makeText(this, "Ссылка или checksum обновления некорректны", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, R.string.update_invalid_link, Toast.LENGTH_LONG).show()
             return
         }
-        Toast.makeText(this, "Скачиваем и проверяем Goblin VPN $tag...", Toast.LENGTH_LONG).show()
+        Toast.makeText(this, getString(R.string.update_downloading, tag), Toast.LENGTH_LONG).show()
         ioExecutor.execute {
             val updateDirectory = File(cacheDir, "updates").apply { mkdirs() }
             val temporaryFile = File(updateDirectory, "Goblin-VPN-$tag.apk.part")
@@ -1058,11 +1118,13 @@ class MainActivity : AppCompatActivity() {
             try {
                 val response = httpClient.newCall(Request.Builder().url(url).build()).execute()
                 response.use { result ->
-                    if (!result.isSuccessful) throw IllegalStateException("HTTP ${result.code}")
+                    if (!result.isSuccessful) {
+                        throw UpdateDownloadFailure(R.string.update_http_error, result.code.toString())
+                    }
                     val body = result.body
                     val contentLength = body.contentLength()
                     if (contentLength > 500L * 1024 * 1024) {
-                        throw IllegalStateException("Размер APK превышает лимит")
+                        throw UpdateDownloadFailure(R.string.update_size_error)
                     }
                     val digest = MessageDigest.getInstance("SHA-256")
                     var written = 0L
@@ -1074,7 +1136,7 @@ class MainActivity : AppCompatActivity() {
                                 if (count < 0) break
                                 written += count
                                 if (written > 500L * 1024 * 1024) {
-                                    throw IllegalStateException("Размер APK превышает лимит")
+                                    throw UpdateDownloadFailure(R.string.update_size_error)
                                 }
                                 digest.update(buffer, 0, count)
                                 output.write(buffer, 0, count)
@@ -1083,19 +1145,29 @@ class MainActivity : AppCompatActivity() {
                     }
                     val actualSha256 = digest.digest().joinToString("") { "%02x".format(it) }
                     if (!actualSha256.equals(expectedSha256, ignoreCase = true)) {
-                        throw SecurityException("SHA-256 APK не совпадает с релизом")
+                        throw UpdateDownloadFailure(R.string.update_checksum_mismatch)
+                    }
+                    if (!ReleaseIntegrity.downloadedApkCertificateMatches(this, temporaryFile)) {
+                        throw UpdateDownloadFailure(R.string.update_signature_mismatch)
                     }
                 }
                 if (apkFile.exists()) apkFile.delete()
                 if (!temporaryFile.renameTo(apkFile)) {
-                    throw IllegalStateException("Не удалось сохранить проверенный APK")
+                    throw UpdateDownloadFailure(R.string.update_save_error)
                 }
                 val apkUri = FileProvider.getUriForFile(this, "$packageName.fileprovider", apkFile)
                 runOnUiThread { openApkInstaller(apkUri) }
             } catch (error: Exception) {
                 temporaryFile.delete()
+                apkFile.delete()
                 runOnUiThread {
-                    Toast.makeText(this, "Не удалось проверить обновление: ${error.message}", Toast.LENGTH_LONG).show()
+                    val message = if (error is UpdateDownloadFailure) {
+                        error.argument?.let { getString(error.messageResource, it) }
+                            ?: getString(error.messageResource)
+                    } else {
+                        getString(R.string.update_verification_error, error.message ?: error.javaClass.simpleName)
+                    }
+                    Toast.makeText(this, message, Toast.LENGTH_LONG).show()
                 }
             }
         }
@@ -1110,7 +1182,7 @@ class MainActivity : AppCompatActivity() {
         try {
             startActivity(intent)
         } catch (_: Exception) {
-            Toast.makeText(this, "Не удалось открыть установщик APK", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, R.string.update_installer_error, Toast.LENGTH_LONG).show()
         }
     }
 

@@ -185,10 +185,14 @@ class GoblinVpnService : VpnService() {
                     val prefixLength = route.substringAfter("/", "32").toInt()
                     builder.excludeRoute(IpPrefix(java.net.InetAddress.getByName(address), prefixLength))
                 }
-                    .onFailure { Log.w("GoblinVpnService", "Invalid excluded route: $route", it) }
+                    .onFailure {
+                        if (BuildConfig.DEBUG) Log.w("GoblinVpnService", "Invalid excluded route: $route", it)
+                    }
             }
         } else if (excludedRoutes.isNotEmpty()) {
-            Log.w("GoblinVpnService", "Route exclusions require Android 13 or newer")
+            if (BuildConfig.DEBUG) {
+                Log.w("GoblinVpnService", "Route exclusions require Android 13 or newer")
+            }
         }
 
         if (prefs.getBoolean("app_proxy_enabled", false)) {
@@ -202,7 +206,9 @@ class GoblinVpnService : VpnService() {
             try {
                 selectedApps.forEach { appPackage -> builder.addAllowedApplication(appPackage) }
             } catch (error: PackageManager.NameNotFoundException) {
-                Log.e("GoblinVpnService", "Selected proxy app is unavailable", error)
+                if (BuildConfig.DEBUG) {
+                    Log.e("GoblinVpnService", "Selected proxy app is unavailable", error)
+                }
                 broadcastStatus(false, "Выбранное приложение недоступно")
                 stop()
                 return START_NOT_STICKY
@@ -232,13 +238,17 @@ class GoblinVpnService : VpnService() {
                     socksPassword = socksPassword,
                     socksAddress = socksAddress,
                     sniffing = prefs.getBoolean("sniffing", true),
-                    logLevel = prefs.getString("log_level", "warning")?.lowercase() ?: "warning",
+                    logLevel = if (BuildConfig.DEBUG) {
+                        prefs.getString("log_level", "warning")?.lowercase() ?: "warning"
+                    } else {
+                        "none"
+                    },
                     muxEnabled = prefs.getBoolean("mux", false),
                     lanViaProxy = prefs.getBoolean("lan_via_proxy", false)
                 )
             )
         } catch (error: Exception) {
-            Log.e("GoblinVpnService", "Config build failed", error)
+            if (BuildConfig.DEBUG) Log.e("GoblinVpnService", "Config build failed", error)
             CrashReporter.send(applicationContext, "vpn_config_failed", error.message ?: "Config build failed", error)
             broadcastStatus(false, error.message ?: "Профиль не поддерживается")
             stop()

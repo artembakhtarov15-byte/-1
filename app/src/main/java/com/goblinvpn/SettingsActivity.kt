@@ -18,6 +18,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.appcompat.app.AppCompatDelegate
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -74,6 +75,7 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -86,16 +88,23 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.core.os.LocaleListCompat
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
 import org.json.JSONArray
@@ -127,7 +136,7 @@ class SettingsActivity : androidx.activity.ComponentActivity() {
             val state by settingsViewModel.uiState.collectAsState()
             CompositionLocalProvider(LocalSettingVibration provides state.vibration) {
                 MaterialTheme(colorScheme = settingsColorScheme(state, this)) {
-                    SettingsNavigation(settingsViewModel, state)
+                    AppLockGate { SettingsNavigation(settingsViewModel, state) }
                 }
             }
         }
@@ -202,73 +211,102 @@ private fun SettingsHome(
     state: SettingsUiState,
     viewModel: SettingsViewModel
 ) {
+    val context = LocalContext.current
     var showResetDialog by rememberSaveable { mutableStateOf(false) }
-    SettingsPage("Настройки", navController, showBack = false) {
-        SettingsSection("ПРОКСИ ПО ПРИЛОЖЕНИЯМ") {
+    var appLockEnabled by remember { mutableStateOf(SecureSettings.hasAppPin(context)) }
+    var showCreatePinDialog by remember { mutableStateOf(false) }
+    var showDisablePinDialog by remember { mutableStateOf(false) }
+    var newPin by remember { mutableStateOf("") }
+    var confirmPin by remember { mutableStateOf("") }
+    var currentPin by remember { mutableStateOf("") }
+    var pinError by remember { mutableStateOf(false) }
+    SettingsPage(stringResource(R.string.settings_title), navController, showBack = false) {
+        SettingsSection(stringResource(R.string.settings_proxy_section)) {
             SettingsItem(
-                title = "Прокси по приложениям",
-                summary = if (state.appProxyEnabled) "Вкл  ›" else "Выкл  ›",
+                title = stringResource(R.string.settings_proxy_apps),
+                summary = stringResource(
+                    if (state.appProxyEnabled) R.string.settings_connected_app_proxy
+                    else R.string.settings_disabled_app_proxy
+                ) + "  ›",
                 onClick = { navController.navigate("proxy") }
             )
         }
-        SettingsSection("ОФОРМЛЕНИЕ") {
+        SettingsSection(stringResource(R.string.settings_appearance_section)) {
             SettingsItem(
-                title = "Оформление",
+                title = stringResource(R.string.settings_appearance),
                 summary = "${state.theme}  ›",
                 onClick = { navController.navigate("appearance") }
             )
         }
-        SettingsSection("СОЕДИНЕНИЕ") {
+        SettingsSection(stringResource(R.string.settings_connection_section)) {
             SettingsItem(
-                title = "Соединение",
-                summary = "Настроить  ›",
+                title = stringResource(R.string.settings_connection),
+                summary = "${stringResource(R.string.settings_short_configure)}  ›",
                 onClick = { navController.navigate("connection") }
             )
         }
-        SettingsSection("ТУННЕЛЬ") {
+        SettingsSection(stringResource(R.string.settings_tunnel_section)) {
             SettingsItem(
-                title = "Туннель",
-                summary = "Настроить  ›",
+                title = stringResource(R.string.settings_tunnel),
+                summary = "${stringResource(R.string.settings_short_configure)}  ›",
                 onClick = { navController.navigate("tunnel") }
             )
         }
-        SettingsSection("ПРОВАЙДЕРЫ") {
+        SettingsSection(stringResource(R.string.settings_providers_section)) {
             SettingsItem(
-                title = "Настройки провайдеров",
+                title = stringResource(R.string.settings_providers),
                 summary = "${state.provider}  ›",
                 onClick = { navController.navigate("providers") }
             )
             SettingsItem(
-                title = "Настройки пинга",
+                title = stringResource(R.string.settings_ping),
                 summary = "${state.pingProvider}  ›",
                 onClick = { navController.navigate("ping") }
             )
         }
-        SettingsSection("ПРИЛОЖЕНИЕ") {
+        SettingsSection(stringResource(R.string.settings_app_section)) {
             SettingsItem(
-                title = "О приложении",
+                title = stringResource(R.string.settings_about),
                 summary = "Goblin VPN  ›",
                 onClick = { navController.navigate("about") }
             )
             SettingsItem(
-                title = "Схемы URL-адресов",
+                title = stringResource(R.string.settings_url_schemes),
                 summary = "goblin://  ›",
                 onClick = { navController.navigate("schemes") }
             )
             SettingsItem(
-                title = "Резервное копирование",
+                title = stringResource(R.string.settings_backup),
                 summary = "›",
                 onClick = { navController.navigate("backup") }
             )
             SettingsItem(
-                title = "Оценить приложение",
+                title = stringResource(R.string.settings_rate),
                 summary = "›",
                 onClick = { navController.navigate("rate") }
             )
         }
-        SettingsSection("ПРОИЗВОДИТЕЛЬНОСТЬ") {
+        SettingsSection(stringResource(R.string.app_lock_section)) {
+            SettingsToggle(
+                title = stringResource(R.string.app_lock_toggle),
+                subtitle = stringResource(R.string.app_lock_summary),
+                checked = appLockEnabled,
+                onCheckedChange = { enabled ->
+                    pinError = false
+                    if (enabled) {
+                        newPin = ""
+                        confirmPin = ""
+                        showCreatePinDialog = true
+                    } else {
+                        currentPin = ""
+                        showDisablePinDialog = true
+                    }
+                }
+            )
+        }
+        SettingsSection(stringResource(R.string.settings_performance_section)) {
             SettingsItem(
-                title = "Расширенные настройки",
+                title = stringResource(R.string.settings_advanced),
                 summary = "${state.core}  ›",
                 onClick = { navController.navigate("advanced") }
             )
@@ -285,9 +323,9 @@ private fun SettingsHome(
                 onCheckedChange = viewModel::setMemoryMonitoring
             )
         }
-        SettingsSection("ОТЛАДКА") {
+        SettingsSection(stringResource(R.string.settings_debug_section)) {
             SettingsItem(
-                title = "Логи туннеля",
+                title = stringResource(R.string.settings_logs),
                 summary = "${state.logLevel} • ${state.logDuration}  ›",
                 onClick = { navController.navigate("logs") }
             )
@@ -302,7 +340,7 @@ private fun SettingsHome(
                 contentColor = Color(0xFFFFB4AB)
             )
         ) {
-            Text("Сбросить настройки")
+            Text(stringResource(R.string.settings_reset))
         }
         Spacer(Modifier.height(20.dp))
     }
@@ -315,6 +353,7 @@ private fun SettingsHome(
             confirmButton = {
                 TextButton(onClick = {
                     viewModel.reset()
+                    AppCompatDelegate.setApplicationLocales(LocaleListCompat.getEmptyLocaleList())
                     showResetDialog = false
                 }) {
                     Text("Сбросить", color = MaterialTheme.colorScheme.error)
@@ -323,6 +362,116 @@ private fun SettingsHome(
             dismissButton = {
                 TextButton(onClick = { showResetDialog = false }) {
                     Text("Отмена")
+                }
+            }
+        )
+    }
+    if (showCreatePinDialog) {
+        AlertDialog(
+            onDismissRequest = { showCreatePinDialog = false },
+            title = { Text(stringResource(R.string.app_lock_create_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(stringResource(R.string.app_lock_create_help))
+                    OutlinedTextField(
+                        value = newPin,
+                        onValueChange = { value ->
+                            if (value.length <= 6 && value.all { it in '0'..'9' }) {
+                                newPin = value
+                                pinError = false
+                            }
+                        },
+                        label = { Text(stringResource(R.string.app_lock_pin)) },
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                        singleLine = true
+                    )
+                    OutlinedTextField(
+                        value = confirmPin,
+                        onValueChange = { value ->
+                            if (value.length <= 6 && value.all { it in '0'..'9' }) {
+                                confirmPin = value
+                                pinError = false
+                            }
+                        },
+                        label = { Text(stringResource(R.string.app_lock_confirm_pin)) },
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                        singleLine = true
+                    )
+                    if (pinError) {
+                        Text(
+                            stringResource(R.string.app_lock_pin_mismatch),
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (newPin.length !in 4..6 || newPin != confirmPin) {
+                        pinError = true
+                    } else {
+                        SecureSettings.setAppPin(context, newPin)
+                        appLockEnabled = true
+                        showCreatePinDialog = false
+                        newPin = ""
+                        confirmPin = ""
+                        AppLockSession.pinEnabled()
+                    }
+                }) { Text(stringResource(R.string.app_lock_enable)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCreatePinDialog = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
+    }
+    if (showDisablePinDialog) {
+        AlertDialog(
+            onDismissRequest = { showDisablePinDialog = false },
+            title = { Text(stringResource(R.string.app_lock_disable_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = currentPin,
+                        onValueChange = { value ->
+                            if (value.length <= 6 && value.all { it in '0'..'9' }) {
+                                currentPin = value
+                                pinError = false
+                            }
+                        },
+                        label = { Text(stringResource(R.string.app_lock_pin)) },
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                        singleLine = true
+                    )
+                    if (pinError) {
+                        Text(
+                            stringResource(R.string.app_lock_invalid_pin),
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (SecureSettings.verifyAppPin(context, currentPin)) {
+                        SecureSettings.clearAppPin(context)
+                        appLockEnabled = false
+                        showDisablePinDialog = false
+                        currentPin = ""
+                        AppLockSession.pinDisabled()
+                    } else {
+                        currentPin = ""
+                        pinError = true
+                    }
+                }) { Text(stringResource(R.string.app_lock_disable)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDisablePinDialog = false }) {
+                    Text(stringResource(R.string.cancel))
                 }
             }
         )
@@ -786,41 +935,47 @@ private fun AboutSettings(navController: NavHostController) {
             .chunked(4)
             .joinToString("-")
     }
-    SettingsPage("О приложении", navController) {
-        SettingsSection("ССЫЛКИ") {
+    SettingsPage(stringResource(R.string.settings_about), navController) {
+        SettingsSection(stringResource(R.string.about_links_section)) {
             val repositoryUrl = "https://github.com/artembakhtarov15-byte/-1"
-            SettingsItem("Условия использования", "GitHub  ›") {
+            SettingsItem(stringResource(R.string.about_terms), "GitHub  ›") {
                 openExternal(context, Intent(Intent.ACTION_VIEW, Uri.parse(repositoryUrl)))
             }
-            SettingsItem("Политика конфиденциальности", "GitHub  ›") {
-                openExternal(context, Intent(Intent.ACTION_VIEW, Uri.parse(repositoryUrl)))
+            SettingsItem(stringResource(R.string.about_privacy), "GitHub  ›") {
+                openExternal(
+                    context,
+                    Intent(
+                        Intent.ACTION_VIEW,
+                        Uri.parse("$repositoryUrl/blob/main/PRIVACY.md")
+                    )
+                )
             }
-            SettingsItem("Лицензии третьих сторон", "GitHub  ›") {
+            SettingsItem(stringResource(R.string.about_licenses), "GitHub  ›") {
                 openExternal(context, Intent(Intent.ACTION_VIEW, Uri.parse(repositoryUrl)))
             }
             SettingsItem("GitHub профиль", "artembakhtarov15-byte") {
                 openExternal(context, Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/artembakhtarov15-byte")))
             }
-            SettingsItem("Репозиторий / Поддержка", "artembakhtarov15-byte/-1") {
+            SettingsItem(stringResource(R.string.about_repository), "artembakhtarov15-byte/-1") {
                 openExternal(context, Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/artembakhtarov15-byte/-1/issues")))
             }
         }
         Text(
-            "Это приложение представляет собой только инструмент для прокси. Мы не собираем личные данные и не предоставляем услуги прокси.",
+            stringResource(R.string.about_description),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             fontSize = 13.sp,
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 22.dp),
             textAlign = androidx.compose.ui.text.style.TextAlign.Center
         )
-        SettingsSection("УСТРОЙСТВО") {
-            SettingsItem("Версия ОС", Build.VERSION.RELEASE ?: "—")
-            SettingsItem("Название модели", "${Build.MANUFACTURER} ${Build.MODEL}")
+        SettingsSection(stringResource(R.string.about_device_section)) {
+            SettingsItem(stringResource(R.string.about_os_version), Build.VERSION.RELEASE ?: "—")
+            SettingsItem(stringResource(R.string.about_device_model), "${Build.MANUFACTURER} ${Build.MODEL}")
             CopyValueItem("HWID", hwid, context)
-            SettingsItem("Версия приложения", version)
-            SettingsItem("Техподдержка", "Открыть  ›") {
+            SettingsItem(stringResource(R.string.about_app_version), version)
+            SettingsItem(stringResource(R.string.about_support), "${stringResource(R.string.action_open)}  ›") {
                 openMainScreen(context, MainActivity.ACTION_OPEN_SUPPORT)
             }
-            SettingsItem("Проверить обновления", "›") {
+            SettingsItem(stringResource(R.string.about_check_updates), "›") {
                 openMainScreen(context, MainActivity.ACTION_CHECK_UPDATES)
             }
         }
@@ -864,6 +1019,7 @@ private fun SchemeSettings(navController: NavHostController) {
 @Composable
 private fun BackupSettings(navController: NavHostController) {
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     var pendingExport by remember { mutableStateOf("{}") }
     var pendingImport by remember { mutableStateOf<String?>(null) }
     var importPreview by remember { mutableStateOf<Pair<Int, Int>?>(null) }
@@ -871,6 +1027,34 @@ private fun BackupSettings(navController: NavHostController) {
     var showExtraOptions by rememberSaveable { mutableStateOf(false) }
     var includeSettings by rememberSaveable { mutableStateOf(true) }
     var includeRoutes by rememberSaveable { mutableStateOf(true) }
+    var encryptBackup by rememberSaveable { mutableStateOf(false) }
+    var showExportPasswordDialog by rememberSaveable { mutableStateOf(false) }
+    var showImportPasswordDialog by rememberSaveable { mutableStateOf(false) }
+    var exportPassword by remember { mutableStateOf("") }
+    var exportPasswordConfirmation by remember { mutableStateOf("") }
+    var importPassword by remember { mutableStateOf("") }
+    var backupPasswordError by rememberSaveable { mutableStateOf(false) }
+    var encryptedPendingImport by remember { mutableStateOf<String?>(null) }
+    val prepareImport: (String) -> Unit = { raw ->
+        runCatching {
+            val root = JSONObject(raw)
+            val profileCount = root.optJSONArray("profiles")?.let { array ->
+                (0 until array.length()).count { index ->
+                    VlessProfile.parse(array.optJSONObject(index)?.optString("rawUri").orEmpty()) != null
+                }
+            } ?: 0
+            val settingsCount = (root.optJSONObject("settings")?.length() ?: 0) +
+                (if (root.has("routing")) 1 else 0) +
+                (if (root.has("serverMemory")) 1 else 0)
+            if (profileCount == 0 && settingsCount == 0) {
+                error("Backup contains no profiles or settings")
+            }
+            pendingImport = raw
+            importPreview = profileCount to settingsCount
+        }.onFailure {
+            Toast.makeText(context, context.getString(R.string.backup_import_failure), Toast.LENGTH_LONG).show()
+        }
+    }
     val exportBackup = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
@@ -880,9 +1064,9 @@ private fun BackupSettings(navController: NavHostController) {
                     output.write(pendingExport.toByteArray(Charsets.UTF_8))
                 } ?: error("Не удалось открыть файл для записи")
             }.onSuccess {
-                Toast.makeText(context, "Резервная копия сохранена", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, context.getString(R.string.backup_export_success), Toast.LENGTH_SHORT).show()
             }.onFailure {
-                Toast.makeText(context, "Не удалось сохранить резервную копию", Toast.LENGTH_LONG).show()
+                Toast.makeText(context, context.getString(R.string.backup_export_failure), Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -894,22 +1078,16 @@ private fun BackupSettings(navController: NavHostController) {
                 val raw = context.contentResolver.openInputStream(uri)?.use {
                     it.bufferedReader(Charsets.UTF_8).readText()
                 } ?: error("Не удалось открыть файл")
-                val root = JSONObject(raw)
-                val profileCount = root.optJSONArray("profiles")?.let { array ->
-                    (0 until array.length()).count { index ->
-                        VlessProfile.parse(array.optJSONObject(index)?.optString("rawUri").orEmpty()) != null
-                    }
-                } ?: 0
-                val settingsCount = (root.optJSONObject("settings")?.length() ?: 0) +
-                    (if (root.has("routing")) 1 else 0) +
-                    (if (root.has("serverMemory")) 1 else 0)
-                if (profileCount == 0 && settingsCount == 0) {
-                    error("В файле нет профилей или настроек Goblin VPN")
+                if (BackupCrypto.isEncrypted(raw)) {
+                    encryptedPendingImport = raw
+                    importPassword = ""
+                    backupPasswordError = false
+                    showImportPasswordDialog = true
+                } else {
+                    prepareImport(raw)
                 }
-                pendingImport = raw
-                importPreview = profileCount to settingsCount
             }.onFailure {
-                Toast.makeText(context, "Не удалось прочитать резервную копию", Toast.LENGTH_LONG).show()
+                Toast.makeText(context, context.getString(R.string.backup_import_failure), Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -929,10 +1107,28 @@ private fun BackupSettings(navController: NavHostController) {
                         CheckOption("Настройки приложения", includeSettings) { includeSettings = it }
                         CheckOption("Профили маршрутизации", includeRoutes) { includeRoutes = it }
                     }
+                    CheckOption(
+                        stringResource(R.string.encrypted_backup),
+                        encryptBackup
+                    ) { encryptBackup = it }
+                    if (encryptBackup) {
+                        Text(
+                            stringResource(R.string.backup_encryption_warning),
+                            color = MaterialTheme.colorScheme.error,
+                            fontSize = 12.sp
+                        )
+                    }
                     Button(
                         onClick = {
-                            pendingExport = createBackupJson(context, includeSettings, includeRoutes)
-                            exportBackup.launch("goblin-vpn-backup.json")
+                            if (encryptBackup) {
+                                exportPassword = ""
+                                exportPasswordConfirmation = ""
+                                backupPasswordError = false
+                                showExportPasswordDialog = true
+                            } else {
+                                pendingExport = createBackupJson(context, includeSettings, includeRoutes)
+                                exportBackup.launch("goblin-vpn-backup.json")
+                            }
                         },
                         modifier = Modifier.fillMaxWidth(),
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
@@ -994,6 +1190,126 @@ private fun BackupSettings(navController: NavHostController) {
             }
         }
         InfoCard("ⓘ  Файл не содержит пароли SOCKS5 и разрешения — они регенерируются автоматически на новом устройстве.")
+    }
+
+    if (showExportPasswordDialog) {
+        AlertDialog(
+            onDismissRequest = { showExportPasswordDialog = false },
+            title = { Text(stringResource(R.string.encrypted_backup)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = exportPassword,
+                        onValueChange = { exportPassword = it; backupPasswordError = false },
+                        label = { Text(stringResource(R.string.backup_password)) },
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        singleLine = true
+                    )
+                    OutlinedTextField(
+                        value = exportPasswordConfirmation,
+                        onValueChange = { exportPasswordConfirmation = it; backupPasswordError = false },
+                        label = { Text(stringResource(R.string.backup_password_confirm)) },
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        singleLine = true
+                    )
+                    if (backupPasswordError) {
+                        Text(
+                            stringResource(R.string.backup_password_mismatch),
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (exportPassword.length < 8 || exportPassword != exportPasswordConfirmation) {
+                        backupPasswordError = true
+                    } else {
+                        val plainText = createBackupJson(context, includeSettings, includeRoutes)
+                        val password = exportPassword
+                        coroutineScope.launch {
+                            try {
+                                val encrypted = withContext(Dispatchers.Default) {
+                                    BackupCrypto.encrypt(plainText, password)
+                                }
+                                pendingExport = encrypted
+                                showExportPasswordDialog = false
+                                exportPassword = ""
+                                exportPasswordConfirmation = ""
+                                exportBackup.launch("goblin-vpn-backup.encrypted.json")
+                            } catch (error: Exception) {
+                                if (error is CancellationException) throw error
+                                Toast.makeText(
+                                    context,
+                                    context.getString(R.string.backup_export_failure),
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        }
+                    }
+                }) { Text(stringResource(R.string.backup_encrypt_and_save)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showExportPasswordDialog = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
+    }
+
+    if (showImportPasswordDialog) {
+        AlertDialog(
+            onDismissRequest = { showImportPasswordDialog = false },
+            title = { Text(stringResource(R.string.backup_password)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = importPassword,
+                        onValueChange = { importPassword = it; backupPasswordError = false },
+                        label = { Text(stringResource(R.string.backup_password)) },
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        singleLine = true
+                    )
+                    if (backupPasswordError) {
+                        Text(
+                            stringResource(R.string.backup_wrong_password),
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val encrypted = encryptedPendingImport
+                    if (encrypted != null) {
+                        val password = importPassword
+                        coroutineScope.launch {
+                            try {
+                                val plain = withContext(Dispatchers.Default) {
+                                    BackupCrypto.decrypt(encrypted, password)
+                                }
+                                showImportPasswordDialog = false
+                                encryptedPendingImport = null
+                                importPassword = ""
+                                prepareImport(plain)
+                            } catch (error: Exception) {
+                                if (error is CancellationException) throw error
+                                backupPasswordError = true
+                            }
+                        }
+                    }
+                }) { Text(stringResource(R.string.backup_decrypt)) }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    showImportPasswordDialog = false
+                    encryptedPendingImport = null
+                }) { Text(stringResource(R.string.cancel)) }
+            }
+        )
     }
 
     importPreview?.let { (profiles, settings) ->
@@ -1148,7 +1464,114 @@ private fun LogSettings(
     state: SettingsUiState,
     viewModel: SettingsViewModel
 ) {
-    SettingsPage("Логи туннеля", navController) {
+    val context = LocalContext.current
+    var logs by remember { mutableStateOf("") }
+    val logScrollState = rememberScrollState()
+    LaunchedEffect(state.logDuration) {
+        while (true) {
+            logs = withContext(Dispatchers.IO) { TunnelLogStore.read(context) }
+            delay(1000)
+        }
+    }
+    LaunchedEffect(logs) {
+        logScrollState.animateScrollTo(logScrollState.maxValue)
+    }
+    SettingsPage(stringResource(R.string.tunnel_logs_title), navController) {
+        SettingsSection(stringResource(R.string.tunnel_logs_section)) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 180.dp, max = 420.dp)
+                        .verticalScroll(logScrollState)
+                        .padding(12.dp)
+                ) {
+                    Text(
+                        text = logs.ifBlank { stringResource(R.string.tunnel_logs_empty) },
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = {
+                        if (logs.isNotBlank()) {
+                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            clipboard.setPrimaryClip(ClipData.newPlainText("Goblin VPN logs", logs))
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
+                    enabled = logs.isNotBlank()
+                ) { Text(stringResource(R.string.tunnel_logs_copy)) }
+                Button(
+                    onClick = {
+                        runCatching { TunnelLogStore.clear(context) }
+                            .onSuccess { logs = "" }
+                            .onFailure {
+                                Toast.makeText(
+                                    context,
+                                    context.getString(R.string.tunnel_logs_clear_failure),
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                    },
+                    modifier = Modifier.weight(1f)
+                ) { Text(stringResource(R.string.tunnel_logs_clear)) }
+                Button(
+                    onClick = {
+                        if (logs.isNotBlank()) {
+                            context.startActivity(
+                                Intent.createChooser(
+                                    Intent(Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(Intent.EXTRA_TEXT, logs)
+                                    },
+                                    context.getString(R.string.tunnel_logs_share)
+                                )
+                            )
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
+                    enabled = logs.isNotBlank()
+                ) { Text(stringResource(R.string.tunnel_logs_share)) }
+            }
+        }
+        SettingsSection(stringResource(R.string.crash_logs_section)) {
+            val crash = remember { CrashReporter.lastCrash(context).orEmpty() }
+            if (crash.isBlank()) {
+                Text(stringResource(R.string.crash_empty), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            } else {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = {
+                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            clipboard.setPrimaryClip(ClipData.newPlainText("Goblin VPN crash", crash))
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) { Text(stringResource(R.string.crash_copy_latest)) }
+                    Button(
+                        onClick = {
+                            context.startActivity(
+                                Intent.createChooser(
+                                    Intent(Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(Intent.EXTRA_TEXT, crash)
+                                    },
+                                    context.getString(R.string.crash_share_latest)
+                                )
+                            )
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) { Text(stringResource(R.string.crash_share_latest)) }
+                }
+            }
+        }
         SettingsSection("УРОВЕНЬ ЛОГИРОВАНИЯ") {
             listOf("None", "Error", "Warning", "Info", "Debug").forEach { level ->
                 ChoiceItem(level, state.logLevel == level) { viewModel.setLogLevel(level) }
@@ -1218,15 +1641,18 @@ private fun LanguageSettings(
     state: SettingsUiState,
     viewModel: SettingsViewModel
 ) {
-    SettingsPage("Язык", navController) {
-        SettingsSection("ЯЗЫК ПРИЛОЖЕНИЯ") {
+    SettingsPage(stringResource(R.string.language_title), navController) {
+        SettingsSection(stringResource(R.string.language_section)) {
             listOf("Русский", "English").forEach { language ->
                 ChoiceItem(language, state.language == language) {
                     viewModel.setStringOption(SettingsKeys.LANGUAGE, language)
+                    AppCompatDelegate.setApplicationLocales(
+                        LocaleListCompat.forLanguageTags(if (language == "English") "en" else "ru")
+                    )
                 }
             }
         }
-        InfoCard("Переключатель языка сохраняет выбор. Переводы интерфейса для English ещё не добавлены.")
+        InfoCard(stringResource(R.string.language_partial_translation))
     }
 }
 

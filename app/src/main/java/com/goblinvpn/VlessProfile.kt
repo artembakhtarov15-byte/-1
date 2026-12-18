@@ -2,8 +2,8 @@ package com.goblinvpn
 
 import java.net.URI
 import java.net.URLDecoder
-import android.util.Base64
-import org.json.JSONObject
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
 
 data class VlessProfile(
     val uuid: String,
@@ -54,21 +54,21 @@ data class VlessProfile(
 
         private fun parseVmess(uri: String): VlessProfile? {
             val encoded = uri.substringAfter("://")
-            val bytes = runCatching {
-                Base64.decode(encoded.replace("-", "+").replace("_", "/"), Base64.DEFAULT)
+            val bytes = decodeBase64(encoded) ?: return null
+            val json = runCatching {
+                JsonParser.parseString(String(bytes, Charsets.UTF_8)).asJsonObject
             }.getOrNull() ?: return null
-            val json = runCatching { JSONObject(String(bytes, Charsets.UTF_8)) }.getOrNull() ?: return null
-            val host = json.optString("add").takeIf(::isValidHost) ?: return null
-            val port = json.optString("port").toIntOrNull()?.takeIf { it in 1..65535 } ?: return null
-            val uuid = json.optString("id")
-            val name = json.optString("ps").takeIf { it.isNotBlank() } ?: "$host:$port"
+            val host = json.string("add").takeIf(::isValidHost) ?: return null
+            val port = json.string("port").toIntOrNull()?.takeIf { it in 1..65535 } ?: return null
+            val uuid = json.string("id")
+            val name = json.string("ps").takeIf { it.isNotBlank() } ?: "$host:$port"
             val params = mutableMapOf(
-                "security" to json.optString("tls").ifBlank { "none" },
-                "type" to json.optString("net").ifBlank { "tcp" },
-                "path" to json.optString("path").ifBlank { "/" },
-                "host" to json.optString("host").ifBlank { host },
-                "sni" to json.optString("sni").ifBlank { json.optString("host").ifBlank { host } },
-                "cipher" to json.optString("scy").ifBlank { "auto" }
+                "security" to json.string("tls").ifBlank { "none" },
+                "type" to json.string("net").ifBlank { "tcp" },
+                "path" to json.string("path").ifBlank { "/" },
+                "host" to json.string("host").ifBlank { host },
+                "sni" to json.string("sni").ifBlank { json.string("host").ifBlank { host } },
+                "cipher" to json.string("scy").ifBlank { "auto" }
             )
             return VlessProfile(uuid, host, port, name, uri, params, "vmess")
         }
@@ -79,12 +79,7 @@ data class VlessProfile(
                 ?.let { URLDecoder.decode(it, Charsets.UTF_8.name()) } ?: parsed.host.orEmpty()
             val credentials = parsed.userInfo?.takeIf { it.isNotBlank() }
                 ?: uri.substringAfter("://").substringBefore("@")
-            val decoded = String(
-                runCatching {
-                    Base64.decode(credentials.replace("-", "+").replace("_", "/"), Base64.DEFAULT)
-                }.getOrNull() ?: return null,
-                Charsets.UTF_8
-            )
+            val decoded = String(decodeBase64(credentials) ?: return null, Charsets.UTF_8)
             val method = decoded.substringBefore(":").takeIf { it.isNotBlank() } ?: return null
             val password = decoded.substringAfter(":", "").takeIf { it.isNotBlank() } ?: return null
             val host = parsed.host?.takeIf(::isValidHost)
@@ -101,6 +96,14 @@ data class VlessProfile(
             host.isNotBlank() &&
                 host.length <= 253 &&
                 host.none { it.isWhitespace() || it == '/' || it == '\\' }
+
+        private fun decodeBase64(value: String): ByteArray? {
+            return Base64Codec.decode(value)
+        }
+
+        private fun JsonObject.string(key: String): String =
+            runCatching { get(key)?.takeIf { it.isJsonPrimitive }?.asString.orEmpty() }
+                .getOrDefault("")
 
         private fun queryParams(parsed: URI): Map<String, String> =
             parsed.rawQuery?.split("&")?.mapNotNull { item ->

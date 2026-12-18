@@ -134,16 +134,9 @@ object SubscriptionParser {
         if (value.startsWith("{") || value.contains("://")) return null
         val compact = value.filterNot(Char::isWhitespace)
         if (compact.length < 8) return null
-        val decoders = listOf(
-            java.util.Base64.getDecoder(),
-            java.util.Base64.getUrlDecoder(),
-            java.util.Base64.getMimeDecoder()
-        )
-        return decoders.firstNotNullOfOrNull { decoder ->
-            runCatching { String(decoder.decode(compact), Charsets.UTF_8) }
-                .getOrNull()
-                ?.takeIf { decoded -> decoded.any { it.isLetterOrDigit() } }
-        }
+        return Base64Codec.decode(compact)
+            ?.let { String(it, Charsets.UTF_8) }
+            ?.takeIf { decoded -> decoded.any { it.isLetterOrDigit() } }
     }
 
     private fun extractCandidates(payload: String): List<String> {

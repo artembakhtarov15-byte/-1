@@ -15,7 +15,7 @@ object Tun2SocksManager {
             System.loadLibrary("hev-socks5-tunnel")
             true
         }.getOrElse { error ->
-            Log.e(TAG, "Native tunnel is unavailable", error)
+            if (BuildConfig.DEBUG) Log.e(TAG, "Native tunnel is unavailable", error)
             false
         }
     }
@@ -39,7 +39,7 @@ object Tun2SocksManager {
         val config = """
             misc:
               task-stack-size: 81920
-              log-level: info
+              log-level: ${if (BuildConfig.DEBUG) "info" else "error"}
             tunnel:
               mtu: 1500
             socks5:
@@ -53,10 +53,10 @@ object Tun2SocksManager {
         return runCatching {
             TProxyService.TProxyStartService(configFile.absolutePath, tunFd)
             started = true
-            Log.i(TAG, "TUN to SOCKS bridge started")
+            if (BuildConfig.DEBUG) Log.i(TAG, "TUN to SOCKS bridge started")
             true
         }.getOrElse { error ->
-            Log.e(TAG, "TUN to SOCKS bridge failed", error)
+            if (BuildConfig.DEBUG) Log.e(TAG, "TUN to SOCKS bridge failed", error)
             false
         }
     }
@@ -64,7 +64,7 @@ object Tun2SocksManager {
     fun stop() {
         if (!started) return
         runCatching { TProxyService.TProxyStopService() }
-            .onFailure { Log.e(TAG, "Failed to stop TUN bridge", it) }
+            .onFailure { if (BuildConfig.DEBUG) Log.e(TAG, "Failed to stop TUN bridge", it) }
         started = false
     }
 

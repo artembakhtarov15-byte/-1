@@ -11,6 +11,7 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 data class SettingsUiState(
@@ -218,7 +219,10 @@ class SettingsRepository(context: Context) {
         textSize = preferences.getInt(KEY_TEXT_SIZE, 1),
         connectionStyle = preferences.getString(KEY_CONNECTION_STYLE, "Классический") ?: "Классический",
         pinConnectButton = preferences.getBoolean(KEY_PIN_CONNECT_BUTTON, true),
-        language = preferences.getString(KEY_LANGUAGE, "Русский") ?: "Русский",
+        language = preferences.getString(
+            KEY_LANGUAGE,
+            if (Locale.getDefault().language == "en") "English" else "Русский"
+        ) ?: "Русский",
         appIcon = preferences.getString(KEY_APP_ICON, "default") ?: "default",
         vibration = preferences.getBoolean(KEY_VIBRATION, true),
         autoConnect = preferences.getBoolean(KEY_AUTO_CONNECT, false),

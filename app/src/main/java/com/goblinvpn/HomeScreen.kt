@@ -11,6 +11,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -69,6 +71,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.res.stringResource
 import java.util.Locale
 
 private val HomeDarkColors = darkColorScheme(
@@ -114,7 +117,10 @@ fun HomeScreen(
     onToggleServerFavorite: (String, String) -> Unit,
     onDeleteProfile: () -> Unit,
     onResetProfile: () -> Unit,
-    onEditProfile: (String) -> Unit
+    onEditProfile: (String) -> Unit,
+    onCopyServerConfig: (ServerItem) -> Unit,
+    onShareServerConfig: (ServerItem) -> Unit,
+    onDeleteServer: (String, String) -> Unit
 ) {
     var profileMenuExpanded by rememberSaveable { mutableStateOf(false) }
     var addDialogExpanded by rememberSaveable { mutableStateOf(false) }
@@ -183,7 +189,7 @@ fun HomeScreen(
                         )
                         Spacer(modifier = Modifier.height(if (compact) 6.dp else 12.dp))
                         Text(
-                            text = state.status,
+                            text = localizedConnectionStatus(state.status),
                             color = if (state.connected) Color(0xFF9AFF5A) else Color(0xFFEEF4EF),
                             fontWeight = FontWeight.Bold,
                             fontSize = if (compact) 14.sp else 17.sp
@@ -218,7 +224,14 @@ fun HomeScreen(
                     onRefreshSubscription = onRefreshSubscription,
                     onDeleteProfile = onDeleteProfile,
                     onResetProfile = onResetProfile,
-                    onEditProfile = onEditProfile
+                    onEditProfile = onEditProfile,
+                    onCopyServerConfig = onCopyServerConfig,
+                    onShareServerConfig = onShareServerConfig,
+                    onDeleteServer = onDeleteServer,
+                    onAddSubscription = {
+                        importText = ""
+                        addDialogExpanded = true
+                    }
                 )
 
                 Spacer(modifier = Modifier.height(12.dp))
@@ -230,13 +243,13 @@ fun HomeScreen(
                     BottomActionPill(
                         modifier = Modifier.weight(1f),
                         icon = "▣",
-                        label = "Из буфера",
+                        label = stringResource(R.string.home_clipboard),
                         onClick = onClipboardImport
                     )
                     BottomActionPill(
                         modifier = Modifier.weight(1f),
                         icon = "▦",
-                        label = "QR-Код",
+                        label = stringResource(R.string.home_qr),
                         onClick = onScanQr
                     )
                 }
@@ -247,10 +260,10 @@ fun HomeScreen(
             if (state.updateAvailable) {
                 AlertDialog(
                     onDismissRequest = onDismissUpdate,
-                    title = { Text("Доступна новая версия") },
+                    title = { Text(stringResource(R.string.update_available)) },
                     text = {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Text("Goblin VPN ${state.updateTag} готова к установке.")
+                            Text(stringResource(R.string.update_ready, state.updateTag))
                             if (state.updateChangelog.isNotBlank()) {
                                 Text(
                                     state.updateChangelog.take(900),
@@ -260,7 +273,7 @@ fun HomeScreen(
                             }
                             if (state.updateSha256.length != 64) {
                                 Text(
-                                    "Checksum SHA-256 недоступен. Установка отключена для защиты приложения.",
+                                    stringResource(R.string.update_checksum_error),
                                     color = MaterialTheme.colorScheme.error,
                                     fontSize = 12.sp
                                 )
@@ -271,12 +284,12 @@ fun HomeScreen(
                         TextButton(
                             onClick = onUpdateNow,
                             enabled = state.updateSha256.matches(Regex("(?i)[0-9a-f]{64}"))
-                        ) { Text("Обновить") }
+                        ) { Text(stringResource(R.string.update_install)) }
                     },
                     dismissButton = {
                         Row {
-                            TextButton(onClick = onDismissUpdate) { Text("Позже") }
-                            TextButton(onClick = onSkipUpdate) { Text("Пропустить версию") }
+                            TextButton(onClick = onDismissUpdate) { Text(stringResource(R.string.update_later)) }
+                            TextButton(onClick = onSkipUpdate) { Text(stringResource(R.string.update_skip)) }
                         }
                     }
                 )
@@ -444,7 +457,11 @@ private fun ProfileCard(
     onToggleServerFavorite: (String, String) -> Unit,
     onDeleteProfile: () -> Unit,
     onResetProfile: () -> Unit,
-    onEditProfile: (String) -> Unit
+    onEditProfile: (String) -> Unit,
+    onCopyServerConfig: (ServerItem) -> Unit,
+    onShareServerConfig: (ServerItem) -> Unit,
+    onDeleteServer: (String, String) -> Unit,
+    onAddSubscription: () -> Unit
 ) {
     val profile = state.profiles.firstOrNull { it.rawUri == state.selectedUri }
         ?: state.profiles.firstOrNull()
@@ -453,6 +470,9 @@ private fun ProfileCard(
     } ?: state.subscriptionProfiles.firstOrNull()
     val subscriptionExpanded = subscription != null &&
         state.expandedSubscriptionIds.contains(subscription.id)
+    val activeServer = subscription?.servers?.firstOrNull { it.id == subscription.activeServerId }
+    var serverSearch by rememberSaveable(subscription?.id) { mutableStateOf("") }
+    var confirmActiveServerDelete by rememberSaveable { mutableStateOf(false) }
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(24.dp),
@@ -488,7 +508,7 @@ private fun ProfileCard(
                 Spacer(modifier = Modifier.width(7.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = subscription?.name ?: profile?.name ?: "Нет профиля",
+                        text = subscription?.name ?: profile?.name ?: stringResource(R.string.profile_empty_title),
                         color = Color(0xFFF2F6F2),
                         fontWeight = FontWeight.Bold,
                         fontSize = 14.sp,
@@ -501,7 +521,8 @@ private fun ProfileCard(
                                 sub.servers.firstOrNull { it.id == sub.activeServerId }
                                     ?.let { "Активен: ${it.host}:${it.port}" }
                                     ?: "${sub.servers.size} серверов"
-                            } ?: profile?.let { "${it.host}:${it.port}" } ?: "Импортируйте сервер или подписку",
+                            } ?: profile?.let { "${it.host}:${it.port}" }
+                                ?: stringResource(R.string.profile_empty_message),
                             color = Color(0xFF96A89A),
                             fontSize = 11.sp,
                             maxLines = 1,
@@ -519,6 +540,40 @@ private fun ProfileCard(
                         expanded = profileMenuExpanded,
                         onDismissRequest = { onProfileMenuExpanded(false) }
                     ) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.server_make_primary)) },
+                            enabled = activeServer != null,
+                            onClick = {
+                                onProfileMenuExpanded(false)
+                                subscription?.let { sub ->
+                                    activeServer?.let { onSelectServer(sub.id, it.id) }
+                                }
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.server_copy_config)) },
+                            enabled = activeServer != null,
+                            onClick = {
+                                onProfileMenuExpanded(false)
+                                activeServer?.let(onCopyServerConfig)
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.server_share_config)) },
+                            enabled = activeServer != null,
+                            onClick = {
+                                onProfileMenuExpanded(false)
+                                activeServer?.let(onShareServerConfig)
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.server_delete), color = MaterialTheme.colorScheme.error) },
+                            enabled = activeServer != null,
+                            onClick = {
+                                onProfileMenuExpanded(false)
+                                confirmActiveServerDelete = true
+                            }
+                        )
                         DropdownMenuItem(
                             text = { Text("Редактировать") },
                             onClick = {
@@ -541,6 +596,15 @@ private fun ProfileCard(
                             }
                         )
                     }
+                }
+            }
+
+            if (profile == null && subscription == null) {
+                TextButton(
+                    onClick = onAddSubscription,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(stringResource(R.string.add_subscription_link))
                 }
             }
 
@@ -616,6 +680,13 @@ private fun ProfileCard(
                                 )
                             }
                         }
+                        OutlinedTextField(
+                            value = serverSearch,
+                            onValueChange = { serverSearch = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            label = { Text(stringResource(R.string.server_search)) }
+                        )
                         if (subscription.servers.isEmpty()) {
                             Text(
                                 text = "Подписка не содержит доступных серверов",
@@ -624,30 +695,52 @@ private fun ProfileCard(
                                 modifier = Modifier.fillMaxWidth().padding(16.dp)
                             )
                         } else {
+                            val matchingServers = subscription.servers.filter { server ->
+                                val query = serverSearch.trim()
+                                query.isBlank() || listOfNotNull(
+                                    server.name,
+                                    server.countryCode,
+                                    server.protocolLabel,
+                                    server.host
+                                ).any { it.contains(query, ignoreCase = true) }
+                            }
                             val sortedServers = if (state.sortServersByPing) {
-                                subscription.servers.sortedWith(
+                                matchingServers.sortedWith(
                                     compareByDescending<ServerItem> { it.isFavorite }
                                         .thenBy { it.pingMs?.takeIf { ping -> ping >= 0 } ?: Int.MAX_VALUE }
                                 )
                             } else {
-                                subscription.servers.sortedWith(
+                                matchingServers.sortedWith(
                                     compareByDescending<ServerItem> { it.isFavorite }
                                         .thenBy { it.countryCode ?: "ZZ" }
                                         .thenBy { it.name.lowercase() }
                                 )
                             }
-                            LazyColumn(modifier = Modifier.heightIn(max = 300.dp)) {
-                                items(sortedServers, key = { it.id }) { server ->
-                                    ServerRow(
-                                        server = server,
-                                        selected = server.id == subscription.activeServerId,
-                                        onClick = { onSelectServer(subscription.id, server.id) },
-                                        onToggleFavorite = {
-                                            onToggleServerFavorite(subscription.id, server.id)
+                            if (sortedServers.isEmpty()) {
+                                Text(
+                                    text = stringResource(R.string.server_search_empty),
+                                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                                    color = Color(0xFF9FB0A1),
+                                    textAlign = TextAlign.Center
+                                )
+                            } else {
+                                LazyColumn(modifier = Modifier.heightIn(max = 300.dp)) {
+                                    items(sortedServers, key = { it.id }) { server ->
+                                        ServerRow(
+                                            server = server,
+                                            selected = server.id == subscription.activeServerId,
+                                            onClick = { onSelectServer(subscription.id, server.id) },
+                                            onToggleFavorite = {
+                                                onToggleServerFavorite(subscription.id, server.id)
+                                            },
+                                            onMakePrimary = { onSelectServer(subscription.id, server.id) },
+                                            onCopyConfig = { onCopyServerConfig(server) },
+                                            onShareConfig = { onShareServerConfig(server) },
+                                            onDelete = { onDeleteServer(subscription.id, server.id) }
+                                        )
+                                        if (server.id != sortedServers.lastOrNull()?.id) {
+                                            HorizontalDivider(color = Color(0xFF263A2C).copy(alpha = 0.65f))
                                         }
-                                    )
-                                    if (server.id != sortedServers.lastOrNull()?.id) {
-                                        HorizontalDivider(color = Color(0xFF263A2C).copy(alpha = 0.65f))
                                     }
                                 }
                             }
@@ -655,67 +748,137 @@ private fun ProfileCard(
                     }
                 }
             }
+            if (confirmActiveServerDelete && activeServer != null && subscription != null) {
+                AlertDialog(
+                    onDismissRequest = { confirmActiveServerDelete = false },
+                    title = { Text(stringResource(R.string.server_delete_title)) },
+                    text = { Text(stringResource(R.string.server_delete_message, activeServer.name)) },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            confirmActiveServerDelete = false
+                            onDeleteServer(subscription.id, activeServer.id)
+                        }) {
+                            Text(stringResource(R.string.server_delete), color = MaterialTheme.colorScheme.error)
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { confirmActiveServerDelete = false }) {
+                            Text(stringResource(R.string.cancel))
+                        }
+                    }
+                )
+            }
         }
     }
 }
 
 @Composable
+@OptIn(ExperimentalFoundationApi::class)
 private fun ServerRow(
     server: ServerItem,
     selected: Boolean,
     onClick: () -> Unit,
-    onToggleFavorite: () -> Unit
+    onToggleFavorite: () -> Unit,
+    onMakePrimary: () -> Unit,
+    onCopyConfig: () -> Unit,
+    onShareConfig: () -> Unit,
+    onDelete: () -> Unit
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .background(if (selected) Color(0xFF1E3A28) else Color.Transparent)
-            .padding(horizontal = 12.dp, vertical = 11.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(server.flagEmoji ?: "🌐", fontSize = 21.sp)
-        Spacer(modifier = Modifier.width(10.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = server.name,
-                color = Color(0xFFF2F6F2),
-                fontWeight = FontWeight.Bold,
-                fontSize = 14.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = server.protocolLabel,
-                color = Color(0xFF8FA898),
-                fontSize = 11.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-        if (server.pingMs != null) {
-            Spacer(modifier = Modifier.width(6.dp))
-            val pingColor = when {
-                server.pingMs < 0 -> Color(0xFFFF7474)
-                server.pingMs < 150 -> Color(0xFF7CE38B)
-                server.pingMs < 300 -> Color(0xFFFFD166)
-                else -> Color(0xFFFF7474)
+    var menuExpanded by rememberSaveable(server.id) { mutableStateOf(false) }
+    var confirmDelete by rememberSaveable(server.id) { mutableStateOf(false) }
+    Box {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .combinedClickable(
+                    onClick = onClick,
+                    onLongClick = { menuExpanded = true }
+                )
+                .background(if (selected) Color(0xFF1E3A28) else Color.Transparent)
+                .padding(horizontal = 12.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(server.flagEmoji ?: "🌐", fontSize = 21.sp)
+            Spacer(modifier = Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = server.name,
+                    color = Color(0xFFF2F6F2),
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = server.protocolLabel,
+                    color = Color(0xFF8FA898),
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (server.pingMs != null) {
+                Spacer(modifier = Modifier.width(6.dp))
+                val pingColor = when {
+                    server.pingMs < 0 -> Color(0xFFFF7474)
+                    server.pingMs < 150 -> Color(0xFF7CE38B)
+                    server.pingMs < 300 -> Color(0xFFFFD166)
+                    else -> Color(0xFFFF7474)
+                }
+                Text(
+                    if (server.pingMs < 0) "таймаут" else "${server.pingMs} ms",
+                    color = pingColor,
+                    fontSize = 10.sp
+                )
             }
             Text(
-                if (server.pingMs < 0) "таймаут" else "${server.pingMs} ms",
-                color = pingColor,
-                fontSize = 10.sp
+                text = if (server.isFavorite) "★" else "☆",
+                modifier = Modifier.clickable(onClick = onToggleFavorite).padding(horizontal = 4.dp),
+                color = if (server.isFavorite) Color(0xFF9AFF5A) else Color(0xFF8FA898),
+                fontSize = 17.sp
+            )
+            if (selected) {
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("✓", color = Color(0xFF7CE38B), fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+        DropdownMenu(
+            expanded = menuExpanded,
+            onDismissRequest = { menuExpanded = false }
+        ) {
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.server_make_primary)) },
+                onClick = { menuExpanded = false; onMakePrimary() }
+            )
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.server_copy_config)) },
+                onClick = { menuExpanded = false; onCopyConfig() }
+            )
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.server_share_config)) },
+                onClick = { menuExpanded = false; onShareConfig() }
+            )
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.server_delete), color = MaterialTheme.colorScheme.error) },
+                onClick = { menuExpanded = false; confirmDelete = true }
             )
         }
-        Text(
-            text = if (server.isFavorite) "★" else "☆",
-            modifier = Modifier.clickable(onClick = onToggleFavorite).padding(horizontal = 4.dp),
-            color = if (server.isFavorite) Color(0xFF9AFF5A) else Color(0xFF8FA898),
-            fontSize = 17.sp
-        )
-        if (selected) {
-            Spacer(modifier = Modifier.width(6.dp))
-            Text("✓", color = Color(0xFF7CE38B), fontSize = 18.sp, fontWeight = FontWeight.Bold)
+        if (confirmDelete) {
+            AlertDialog(
+                onDismissRequest = { confirmDelete = false },
+                title = { Text(stringResource(R.string.server_delete_title)) },
+                text = { Text(stringResource(R.string.server_delete_message, server.name)) },
+                confirmButton = {
+                    TextButton(onClick = { confirmDelete = false; onDelete() }) {
+                        Text(stringResource(R.string.server_delete), color = MaterialTheme.colorScheme.error)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { confirmDelete = false }) {
+                        Text(stringResource(R.string.cancel))
+                    }
+                }
+            )
         }
     }
 }
@@ -730,6 +893,14 @@ private fun formatTrafficBytes(bytes: Long): String {
     }
     return if (unitIndex == 0) "${value.toLong()} ${units[unitIndex]}"
     else "%.1f %s".format(Locale.getDefault(), value, units[unitIndex])
+}
+
+@Composable
+private fun localizedConnectionStatus(status: String): String = when (status) {
+    "Подключено" -> stringResource(R.string.connection_connected)
+    "Отсоединён" -> stringResource(R.string.connection_disconnected)
+    "Подключение..." -> stringResource(R.string.connection_connecting)
+    else -> status
 }
 
 @Composable
@@ -770,21 +941,23 @@ private fun AddProfileDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Добавить профиль") },
+        title = { Text(stringResource(R.string.profile_add_title)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
                     value = value,
                     onValueChange = onValueChange,
                     modifier = Modifier.fillMaxWidth(),
-                    label = { Text("URL, base64 или ссылка") },
+                    label = { Text(stringResource(R.string.profile_add_input)) },
                     maxLines = 4
                 )
-                TextButton(onClick = onScanQr) { Text("Сканировать QR-код") }
+                TextButton(onClick = onScanQr) { Text(stringResource(R.string.profile_scan_qr)) }
             }
         },
         confirmButton = {
-            TextButton(onClick = onImport, enabled = value.isNotBlank()) { Text("Импортировать") }
+            TextButton(onClick = onImport, enabled = value.isNotBlank()) {
+                Text(stringResource(R.string.profile_import))
+            }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } }
     )

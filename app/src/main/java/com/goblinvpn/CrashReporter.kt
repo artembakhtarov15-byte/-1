@@ -2,6 +2,7 @@ package com.goblinvpn
 
 import android.content.Context
 import android.os.Build
+import java.io.File
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -45,6 +46,7 @@ object CrashReporter {
         originalHandler = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
             try {
+                saveLastCrash(appContext, thread, throwable)
                 send(appContext, "uncaught", throwable.message ?: throwable.javaClass.simpleName, throwable)
             } finally {
                 originalHandler?.uncaughtException(thread, throwable)
@@ -92,6 +94,27 @@ object CrashReporter {
         clean = Regex("[\\w.-]+@[\\w.-]+").replace(clean, "[email-hidden]")
         return clean
     }
+
+    fun lastCrash(context: Context): String? {
+        val file = crashFile(context)
+        return file.takeIf { it.isFile }?.readText(Charsets.UTF_8)
+    }
+
+    private fun saveLastCrash(context: Context, thread: Thread, throwable: Throwable) {
+        val file = crashFile(context)
+        file.parentFile?.mkdirs()
+        file.writeText(
+            buildString {
+                append("Thread: ").append(thread.name).append('\n')
+                append("Time: ").append(System.currentTimeMillis()).append('\n')
+                append(sanitize(throwable.stackTraceToString()))
+            },
+            Charsets.UTF_8
+        )
+    }
+
+    private fun crashFile(context: Context): File =
+        File(File(context.filesDir, "crash"), "last_crash.txt")
 
     private fun appVersion(context: Context): String =
         runCatching {

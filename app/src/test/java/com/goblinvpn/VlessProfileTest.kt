@@ -1,6 +1,7 @@
 package com.goblinvpn
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -72,6 +73,25 @@ class VlessProfileTest {
         assertEquals("🇫🇷", servers.single().flagEmoji)
         assertEquals("VLESS | WS | TLS", servers.single().protocolLabel)
         assertTrue(servers.single().name.contains("France"))
+    }
+
+    @Test
+    fun parsesVmessTrojanAndHysteria2SubscriptionEntries() {
+        val vmessConfig = """{"add":"vmess.example.com","port":"443","id":"vmess-id","ps":"VMess"}"""
+        val vmessLink = "vmess://" + java.util.Base64.getEncoder()
+            .encodeToString(vmessConfig.toByteArray(Charsets.UTF_8))
+        val payload = listOf(
+            vmessLink,
+            "trojan://secret@trojan.example.com:443#Trojan",
+            "hysteria2://secret@hy2.example.com:443#Hysteria"
+        ).joinToString("\n")
+
+        val servers = SubscriptionParser.decodeAndParse(payload)
+
+        assertEquals(3, servers.size)
+        assertTrue(servers.any { it.protocolLabel.startsWith("VMESS") })
+        assertTrue(servers.any { it.protocolLabel.startsWith("TROJAN") })
+        assertTrue(servers.any { it.protocolLabel.startsWith("HYSTERIA2") })
     }
 
     @Test
@@ -152,5 +172,39 @@ class VlessProfileTest {
         assertTrue(config.contains("\"user\": \"goblin_test\""))
         assertTrue(config.contains("\"enabled\": false"))
         assertTrue(config.contains("\"enabled\": true"))
+    }
+
+    @Test
+    fun buildsXrayConfigWithMuxAndDirectLanRoutes() {
+        val profile = VlessProfile.parse(
+            "vless://550e8400-e29b-41d4-a716-446655440000@example.com:443" +
+                "?security=tls&encryption=none&type=tcp&sni=example.com#Server"
+        )!!
+
+        val config = XrayConfigBuilder.build(
+            profile,
+            XrayRuntimeOptions(muxEnabled = true, lanViaProxy = false)
+        )
+
+        assertTrue(config.contains("\"protocol\": \"socks\""))
+        assertTrue(config.contains("\"mux\""))
+        assertTrue(config.contains("\"concurrency\": -1"))
+        assertTrue(config.contains("10.0.0.0/8"))
+        assertTrue(config.contains("\"outboundTag\": \"direct\""))
+    }
+
+    @Test
+    fun omitsDirectLanRoutingWhenLanProxyIsEnabled() {
+        val profile = VlessProfile.parse(
+            "vless://550e8400-e29b-41d4-a716-446655440000@example.com:443#Server"
+        )!!
+
+        val config = XrayConfigBuilder.build(
+            profile,
+            XrayRuntimeOptions(lanViaProxy = true)
+        )
+
+        assertFalse(config.contains("10.0.0.0/8"))
+        assertTrue(config.contains("\"outboundTag\": \"proxy\""))
     }
 }

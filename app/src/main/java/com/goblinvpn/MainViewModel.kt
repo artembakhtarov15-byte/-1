@@ -362,4 +362,43 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.value = _uiState.value.copy(subscriptionProfiles = profiles)
         SubscriptionStore.save(getApplication(), profiles)
     }
+
+    fun deleteSubscriptionServer(profileId: String, serverId: String): Boolean {
+        val profile = _uiState.value.subscriptionProfiles.firstOrNull { it.id == profileId } ?: return false
+        val removedServer = profile.servers.firstOrNull { it.id == serverId } ?: return false
+        val remainingServers = profile.servers.filterNot { it.id == serverId }
+        val removedServerWasSelected = _uiState.value.selectedUri == removedServer.rawConfig
+        val shouldDisconnectVpn = profile.activeServerId == serverId &&
+            removedServerWasSelected && remainingServers.isEmpty() && _uiState.value.connected
+        val nextActiveServer = if (profile.activeServerId == serverId) {
+            remainingServers.firstOrNull()?.id
+        } else {
+            profile.activeServerId
+        }
+        val updated = profile.copy(servers = remainingServers, activeServerId = nextActiveServer)
+        val updatedProfiles = _uiState.value.subscriptionProfiles.map {
+            if (it.id == profileId) updated else it
+        }
+        _uiState.value = _uiState.value.copy(subscriptionProfiles = updatedProfiles)
+        SubscriptionStore.save(getApplication(), updatedProfiles)
+
+        if (profile.activeServerId == serverId && removedServerWasSelected) {
+            val nextServer = remainingServers.firstOrNull()
+            if (nextServer != null) {
+                selectServer(profileId, nextServer.id)
+            } else {
+                preferences.edit().remove(SELECTED_PROFILE).apply()
+                _uiState.value = _uiState.value.copy(selectedUri = "")
+            }
+        }
+
+        val stillSubscribed = updatedProfiles.any { subscription ->
+            subscription.servers.any { it.rawConfig == removedServer.rawConfig }
+        }
+        if (!stillSubscribed) {
+            profileStore.remove(VlessProfile.parse(removedServer.rawConfig) ?: return false)
+            refreshProfiles()
+        }
+        return shouldDisconnectVpn
+    }
 }

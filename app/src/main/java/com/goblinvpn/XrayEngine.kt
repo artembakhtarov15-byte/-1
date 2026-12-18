@@ -26,15 +26,18 @@ object XrayEngine {
             initialize(context)
             val callback = object : CoreCallbackHandler {
                 override fun startup(): Long {
-                    Log.i(TAG, "Xray core started")
+                    if (BuildConfig.DEBUG) Log.i(TAG, "Xray core started")
+                    TunnelLogStore.append(context, "Xray core started")
                     return 0
                 }
                 override fun shutdown(): Long {
-                    Log.i(TAG, "Xray core stopped")
+                    if (BuildConfig.DEBUG) Log.i(TAG, "Xray core stopped")
+                    TunnelLogStore.append(context, "Xray core stopped")
                     return 0
                 }
                 override fun onEmitStatus(status: Long, message: String?): Long {
-                    Log.i(TAG, "Xray status $status: $message")
+                    if (BuildConfig.DEBUG) Log.i(TAG, "Xray status $status: $message")
+                    TunnelLogStore.append(context, "Xray status $status: ${message.orEmpty()}")
                     return 0
                 }
             }
@@ -42,11 +45,13 @@ object XrayEngine {
             nextController.startLoop(configJson, tunFd)
             if (!nextController.isRunning) {
                 lastError = userMessage("Ядро Xray не запустилось")
-                Log.e(TAG, lastError)
+                if (BuildConfig.DEBUG) Log.e(TAG, "Xray core did not start")
+                TunnelLogStore.append(context, lastError)
                 CrashReporter.send(context, "xray_socks_failed", lastError)
                 false
             } else if (!waitForSocks(port = socksPort)) {
-                Log.e(TAG, lastError)
+                if (BuildConfig.DEBUG) Log.e(TAG, "Xray SOCKS proxy did not become available")
+                TunnelLogStore.append(context, lastError)
                 CrashReporter.send(context, "xray_socks_failed", lastError)
                 false
             } else {
@@ -57,7 +62,8 @@ object XrayEngine {
             val rawError = error.message?.take(200)?.ifBlank { error.javaClass.simpleName }
                 ?: error.javaClass.simpleName
             lastError = userMessage(rawError)
-            Log.e(TAG, "Xray start failed: $lastError", error)
+            if (BuildConfig.DEBUG) Log.e(TAG, "Xray start failed", error)
+            TunnelLogStore.append(context, "Xray start failed: $lastError")
             CrashReporter.send(context, "xray_start_failed", lastError, error)
             false
         }
