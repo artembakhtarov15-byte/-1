@@ -594,20 +594,21 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        private fun copyServerConfig(server: ServerItem) {
-            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            clipboard.setPrimaryClip(ClipData.newPlainText("Goblin VPN server config", server.rawConfig))
-            Toast.makeText(this, getString(R.string.server_config_copied), Toast.LENGTH_SHORT).show()
-        }
-
-        private fun shareServerConfig(server: ServerItem) {
-            val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                type = "text/plain"
-                putExtra(Intent.EXTRA_TEXT, server.rawConfig)
-            }
-            startActivity(Intent.createChooser(shareIntent, getString(R.string.server_share_config)))
-        }
         importDeepLinkValue(value)
+    }
+
+    private fun copyServerConfig(server: ServerItem) {
+        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText("Goblin VPN server config", server.rawConfig))
+        Toast.makeText(this, getString(R.string.server_config_copied), Toast.LENGTH_SHORT).show()
+    }
+
+    private fun shareServerConfig(server: ServerItem) {
+        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, server.rawConfig)
+        }
+        startActivity(Intent.createChooser(shareIntent, getString(R.string.server_share_config)))
     }
 
     private fun importProfile(value: String) {
