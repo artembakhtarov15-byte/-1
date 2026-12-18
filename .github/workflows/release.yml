@@ -27,35 +27,33 @@ jobs:
       - name: Install Android SDK
         run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;27.0.12077973"
       - name: Configure release signing
-        id: signing
         env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 || secrets.ANDROID_RELEASE_KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD || secrets.ANDROID_RELEASE_STORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS || secrets.ANDROID_RELEASE_KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || secrets.ANDROID_RELEASE_KEY_PASSWORD }}
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           ANDROID_RELEASE_CERT_SHA256: ${{ secrets.ANDROID_RELEASE_CERT_SHA256 }}
         run: |
           if [[ -z "$KEYSTORE_BASE64" || -z "$KEYSTORE_PASSWORD" || -z "$KEY_ALIAS" || -z "$KEY_PASSWORD" ]]; then
-            if [[ "$GITHUB_REF" != "refs/tags/v0.3.13" ]]; then
-              echo "Configure KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, and KEY_PASSWORD repository secrets." >&2
-              exit 1
-            fi
-            echo "mode=debug" >> "$GITHUB_OUTPUT"
-            echo "::warning::Building 0.3.13 with a temporary debug signing key."
-          else
-            printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.jks"
-            {
-              echo "ANDROID_RELEASE_KEYSTORE=$RUNNER_TEMP/release.jks"
-              echo "ANDROID_RELEASE_STORE_PASSWORD=$KEYSTORE_PASSWORD"
-              echo "ANDROID_RELEASE_KEY_ALIAS=$KEY_ALIAS"
-              echo "ANDROID_RELEASE_KEY_PASSWORD=$KEY_PASSWORD"
-              echo "ANDROID_RELEASE_CERT_SHA256=$ANDROID_RELEASE_CERT_SHA256"
-            } >> "$GITHUB_ENV"
-            echo "mode=release" >> "$GITHUB_OUTPUT"
+            echo "Configure KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, and KEY_PASSWORD repository secrets." >&2
+            exit 1
           fi
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.jks"
+          {
+            echo "ANDROID_RELEASE_KEYSTORE=$RUNNER_TEMP/release.jks"
+            echo "ANDROID_RELEASE_STORE_PASSWORD=$KEYSTORE_PASSWORD"
+            echo "ANDROID_RELEASE_KEY_ALIAS=$KEY_ALIAS"
+            echo "ANDROID_RELEASE_KEY_PASSWORD=$KEY_PASSWORD"
+            echo "ANDROID_RELEASE_CERT_SHA256=$ANDROID_RELEASE_CERT_SHA256"
+          } >> "$GITHUB_ENV"
           printf 'sdk.dir=%s\nndk.dir=%s/ndk/27.0.12077973\n' "$ANDROID_HOME" "$ANDROID_HOME" > local.properties
       - name: Test and assemble release
         run: ./gradlew testDebugUnitTest lintRelease assembleRelease
+      - name: Verify release APK signature
+        run: |
+          APK=$(find app/build/outputs/apk/release -name 'Goblin-VPN-*.apk' -print -quit)
+          test -n "$APK"
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose "$APK"
       - name: Generate SHA-256
         run: |
           APK=$(find app/build/outputs/apk/release -name 'Goblin-VPN-*.apk' -print -quit)
@@ -64,11 +62,9 @@ jobs:
       - name: Publish GitHub release
         uses: softprops/action-gh-release@v2
         with:
-          name: Goblin VPN 0.3.13 (debug-signed)
+          name: Goblin VPN ${{ github.ref_name }}
           body: |
-            Goblin VPN 0.3.13.
-
-            This APK is signed with a temporary GitHub Actions debug key. Uninstall any previous version before installing it; uninstalling may remove local app data. Updates from this APK to future releases will not work unless a persistent release signing key is configured.
+            Goblin VPN ${{ github.ref_name }} release, signed with the configured release key.
           files: |
             app/build/outputs/apk/release/*.apk
             app/build/outputs/apk/release/*.apk.sha256

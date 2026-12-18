@@ -30,8 +30,8 @@ android {
         }
     }
 
-    if (!releaseStore.isNullOrBlank()) {
-        signingConfigs.create("release") {
+    signingConfigs.create("release") {
+        if (!releaseStore.isNullOrBlank()) {
             storeFile = file(releaseStore)
             storePassword = System.getenv("ANDROID_RELEASE_STORE_PASSWORD")
             keyAlias = System.getenv("ANDROID_RELEASE_KEY_ALIAS")
@@ -48,11 +48,7 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            if (!releaseStore.isNullOrBlank()) {
-                signingConfig = signingConfigs.getByName("release")
-            } else {
-                signingConfig = signingConfigs.getByName("debug")
-            }
+            signingConfig = signingConfigs.getByName("release")
         }
     }
 

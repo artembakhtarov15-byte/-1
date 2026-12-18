@@ -3,7 +3,7 @@
 ## 0.3.13
 
 - Release the complete current app feature set, including the changes from 0.3.12.1.
-- The APK is temporarily debug-signed; installing it requires removing prior versions, and future updates require a persistent release key.
+- Release APKs require the configured repository signing key.
 
 ## 0.3.12.1
 
