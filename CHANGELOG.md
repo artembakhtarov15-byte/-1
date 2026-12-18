@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.13
+
+- Release the complete current app feature set, including the changes from 0.3.12.1.
+
 ## 0.3.12.1
 
 - Fix Android SDK setup in GitHub Actions by removing the obsolete `tools` package.
