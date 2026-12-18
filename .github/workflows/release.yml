@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - "v*"
+      - "release-0.3.13"
   workflow_dispatch:
 
 permissions:
@@ -62,7 +63,8 @@ jobs:
       - name: Publish GitHub release
         uses: softprops/action-gh-release@v2
         with:
-          name: Goblin VPN ${{ github.ref_name }}
+          tag_name: ${{ github.ref_name == 'release-0.3.13' && 'v0.3.13' || github.ref_name }}
+          name: ${{ github.ref_name == 'release-0.3.13' && 'Goblin VPN 0.3.13' || format('Goblin VPN {0}', github.ref_name) }}
           body: |
             Goblin VPN ${{ github.ref_name }} release, signed with the configured release key.
           files: |
