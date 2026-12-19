@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.14
+
+- Prepare the next release with a new Android version code.
+
 ## 0.3.13
 
 - Release the complete current app feature set, including the changes from 0.3.12.1.
