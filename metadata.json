@@ -1,0 +1,5 @@
+{
+  "name": "Goblin VPN",
+  "description": "Proxy profile and Xray configuration client for importing, organizing, encrypting backups, and managing VLESS, VMess, Trojan, Shadowsocks, and Hysteria2 servers.",
+  "requestFramePermissions": ["camera"]
+}

@@ -1,42 +1,32 @@
-# Goblin VPN
+# Goblin VPN (Web)
 
-Goblin VPN is an Android client for importing and connecting to user-provided proxy profiles. It provides the client software only: it does not sell, operate, or provide VPN/proxy servers.
+Goblin VPN is a React + TypeScript web client for importing, organizing, and configuring user-provided proxy profiles (VLESS, VMess, Trojan, Shadowsocks, Hysteria, and Hysteria2). It provides the client interface only — it does not sell, operate, or provide VPN/proxy servers.
 
-The app stores profiles and settings locally. It does not include analytics or third-party crash reporting. Optional diagnostic reports are sent only after the user enables consent and configures an HTTPS endpoint; reports are sanitized before transmission. See [PRIVACY.md](PRIVACY.md).
+Profiles, subscriptions, logs, session history, traffic history, and settings are stored locally in `localStorage`.
 
 ## Features
 
-- Import a profile from a clipboard, QR code, deep link, or HTTPS subscription.
-- Manage subscriptions, search and sort servers, check latency, and choose a primary server.
-- Connect through Android's VPN/TUN interface with Xray Core.
-- Configure per-app routing, DNS, excluded routes, and SOCKS settings.
-- Export and restore local settings and profiles; optionally protect backup files with a password.
-- Optionally protect the app with an encrypted local PIN.
-- Verify update APK SHA-256 and (when configured) the signing certificate before installation.
+- Import profiles and subscriptions from clipboard, QR code (camera or image upload), Base64 payloads, HTTPS subscription URLs, or `goblin://` deep-link payloads.
+- Search, sort (by ping or country), favorite, copy, share as QR, and delete servers.
+- Generate, inspect, copy, and download real **Xray Core JSON** configurations matching all tunnel settings (SOCKS5 auth, sniffing, mux, LAN routing, DNS, log level).
+- Export and restore plain or password-encrypted backups (`goblin-encrypted-backup-v1`, PBKDF2-HMAC-SHA256 210,000 iterations + AES-256-GCM via Web Crypto API — compatible with the Android client).
+- Local 4–6 digit PIN **App Lock** that locks on launch and when returning from the background.
+- Themes (`Зелёная`, `Светлая`, `Тёмная`, `Авто`), AMOLED black mode, text scaling, classic/compact connection styles, and Russian/English localization.
+- Tunnel log viewer with sanitization and retention pruning, crash log viewer, session history, traffic summary (1/7/30 days), CIDR excluded routes, and `goblin://` URL scheme reference & tester.
+- Check for the latest GitHub release and run browser-based IP/HTTPS latency checks.
 
-## Supported profiles
+## Browser Runtime Notes
 
-- VLESS: TCP, WebSocket, gRPC, XHTTP, TLS, and Reality.
-- VMess, Trojan, Shadowsocks, Hysteria, and Hysteria2.
+Browsers cannot create OS-level TUN/VPN interfaces, open raw TCP sockets, or enumerate installed device apps. Therefore:
 
-Support depends on the configuration fields implemented by the bundled Xray Core.
+- Connecting runs a local Xray Core session simulation (recording tunnel logs, session history, and simulated traffic deltas) while building the real Xray JSON configuration for inspection and export.
+- Fetching HTTPS subscription URLs may be restricted by CORS depending on the server; pasting the Base64 or URI list directly works offline.
+- Latency checks use HTTPS round-trip timing to Cloudflare or Google rather than raw TCP socket pings.
 
-## Build
-
-Requirements: Android Studio/JDK 17, Android SDK 36, and NDK `27.0.12077973`.
+## Development
 
 ```bash
-./gradlew assembleDebug
-./gradlew testDebugUnitTest
+npm install
+npm run dev
+npm run build
 ```
-
-The release workflow runs for `v*` tags. Configure `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, and `KEY_PASSWORD` as GitHub Actions secrets before publishing. The workflow attaches the signed APK and its `.sha256` file to the GitHub Release.
-
-## Release and support
-
-- [Releases](https://github.com/artembakhtarov15-byte/-1/releases)
-- [Report a bug](https://github.com/artembakhtarov15-byte/-1/issues/new?template=bug_report.md)
-- [Request a feature](https://github.com/artembakhtarov15-byte/-1/issues/new?template=feature_request.md)
-- [Contributing](CONTRIBUTING.md)
-
-Screenshots are not included yet; they should be captured from a real Android device/emulator after building the app, rather than represented by mockups.
