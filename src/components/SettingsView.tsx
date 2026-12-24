@@ -1285,7 +1285,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 title={lang === 'en' ? 'Copy diagnostics' : 'Копировать диагностику'}
                 onClick={() => {
                   const text = [
-                    `Goblin VPN 0.3.14 (Web)`,
+                    `Goblin VPN 0.3.15 (Web)`,
                     `Status: ${connected ? 'Connected' : 'Disconnected'}`,
                     `UserAgent: ${navigator.userAgent}`,
                     `Core: ${settings.core}`,
@@ -1466,7 +1466,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <span className="font-medium">
                   {lang === 'en' ? 'App version' : 'Версия приложения'}
                 </span>
-                <span className="font-mono-tabular text-xs text-[var(--gb-text-muted)]">0.3.14</span>
+                <span className="font-mono-tabular text-xs text-[var(--gb-text-muted)]">0.3.15</span>
               </div>
               <SettingLinkRow
                 title={lang === 'en' ? 'Check for updates' : 'Проверить обновления'}

@@ -1,4 +1,4 @@
-name: Android build
+name: Web CI
 
 on:
   push:
@@ -6,34 +6,17 @@ on:
   pull_request:
 
 jobs:
-  crash-reporter:
+  web:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-node@v4
         with:
-          python-version: "3.13"
-      - run: python -m pip install pytest
-      - run: python -m pytest -q server/test_server.py
-
-  android:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: recursive
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: 17
-      - uses: android-actions/setup-android@v3
-        with:
-          packages: platform-tools
-      - name: Install SDK
+          node-version: "22"
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Lint and build
         run: |
-          sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;27.0.12077973"
-      - name: Test and build
-        run: |
-          printf 'sdk.dir=%s\nndk.dir=%s/ndk/27.0.12077973\n' "$ANDROID_HOME" "$ANDROID_HOME" > local.properties
-          chmod +x gradlew
-          ./gradlew testDebugUnitTest lintDebug assembleDebug
+          npm run lint
+          npm run build

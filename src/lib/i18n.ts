@@ -3,7 +3,7 @@ export type Lang = 'ru' | 'en';
 export const strings = {
   ru: {
     appName: 'Goblin VPN',
-    appVersion: 'v0.3.14',
+    appVersion: 'v0.3.15',
     profileEmptyTitle: 'Нет профилей',
     profileEmptyMessage: 'Добавьте сервер из буфера обмена, QR-кода или ссылки подписки.',
     addSubscriptionLink: 'Вставить ссылку подписки',
@@ -111,7 +111,7 @@ export const strings = {
   },
   en: {
     appName: 'Goblin VPN',
-    appVersion: 'v0.3.14',
+    appVersion: 'v0.3.15',
     profileEmptyTitle: 'No profiles',
     profileEmptyMessage: 'Add a server from the clipboard, a QR code, or a subscription link.',
     addSubscriptionLink: 'Paste subscription link',

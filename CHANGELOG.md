@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.15
+
+- Rewrite Goblin VPN as a React + TypeScript web client preserving core profile parsing, subscriptions, Xray Core JSON generation, QR scan/share, encrypted AES-256-GCM backups, PIN app lock, themes, logs, diagnostics, and RU/EN localization.
+- Remove legacy Android project files and update documentation for web development.
+
 ## 0.3.14
 
 - Prepare the next release with a new Android version code.

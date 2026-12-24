@@ -395,7 +395,7 @@ export function createBackupJson(
   const settings = settingsStore.load();
 
   const payload: Record<string, unknown> = {
-    version: '0.3.14',
+    version: '0.3.15',
     exportedAt: new Date().toISOString(),
     profiles,
     subscriptions,
