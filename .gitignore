@@ -5,5 +5,7 @@ local.properties
 .idea/
 *.iml
 captures/
+node_modules/
+dist/
 server/__pycache__/
 server/*.sqlite3

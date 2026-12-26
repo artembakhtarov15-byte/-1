@@ -230,14 +230,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val tag = root.get("tag_name")?.asString.orEmpty()
                 val releaseBody = root.get("body")?.asString.orEmpty()
                 val assets = root.getAsJsonArray("assets")
-                val apkAsset = assets?.firstOrNull { asset ->
-                    asset.asJsonObject.get("name")?.asString?.endsWith(".apk") == true
-                }?.asJsonObject
-                val apkUrl = apkAsset?.get("browser_download_url")?.asString.orEmpty()
-                val checksumAsset = assets?.firstOrNull { asset ->
-                    asset.asJsonObject.get("name")?.asString?.endsWith(".apk.sha256") == true
-                }?.asJsonObject
-                val checksumUrl = checksumAsset?.get("browser_download_url")?.asString.orEmpty()
+                val releaseAssets = assets?.mapNotNull { asset ->
+                    if (!asset.isJsonObject) return@mapNotNull null
+                    val assetObject = asset.asJsonObject
+                    val name = assetObject.get("name")
+                        ?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }
+                        ?.asString
+                        ?: return@mapNotNull null
+                    val downloadUrl = assetObject.get("browser_download_url")
+                        ?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }
+                        ?.asString
+                        ?: return@mapNotNull null
+                    ReleaseAsset(name, downloadUrl)
+                }.orEmpty()
+                val selectedApk = selectReleaseApk(releaseAssets, Build.SUPPORTED_ABIS.toList())
+                val apkUrl = selectedApk?.apk?.downloadUrl.orEmpty()
+                val checksumUrl = selectedApk?.checksum?.downloadUrl.orEmpty()
                 var checksum = Regex("(?i)\\b[0-9a-f]{64}\\b").find(releaseBody)?.value.orEmpty()
                 if (checksum.isBlank() && checksumUrl.isNotBlank()) {
                     checksum = runCatching {

@@ -22,11 +22,11 @@ android {
         applicationId = "com.goblinvpn"
         minSdk = 24
         targetSdk = 36
-        versionCode = 25
-        versionName = "0.3.14"
+        versionCode = 26
+        versionName = "0.3.15"
         buildConfigField("String", "RELEASE_CERT_SHA256", "\"$releaseCertificateSha256\"")
         ndk {
-            abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
+            abiFilters += listOf("armeabi-v7a", "arm64-v8a")
         }
     }
 
@@ -54,6 +54,21 @@ android {
         }
     }
 
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a")
+            isUniversalApk = false
+        }
+    }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging = false
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -68,16 +83,6 @@ android {
     externalNativeBuild {
         ndkBuild {
             path = file("src/main/jni/Android.mk")
-        }
-    }
-
-    applicationVariants.configureEach {
-        val appVersionName = defaultConfig.versionName
-        val variantName = name
-        outputs.configureEach {
-            val outputImpl = this as com.android.build.gradle.internal.api.ApkVariantOutputImpl
-            val variantSuffix = if (variantName == "release") "" else "-$variantName"
-            outputImpl.outputFileName = "Goblin-VPN-$appVersionName$variantSuffix.apk"
         }
     }
 }

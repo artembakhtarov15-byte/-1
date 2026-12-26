@@ -1,11 +1,29 @@
-name: Android build
+name: Project CI
 
 on:
   push:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Lint and build
+        run: |
+          npm run lint
+          npm run build
+
   crash-reporter:
     runs-on: ubuntu-latest
     steps:
@@ -26,12 +44,12 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
       - uses: android-actions/setup-android@v3
         with:
           packages: platform-tools
-      - name: Install SDK
-        run: |
-          sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;27.0.12077973"
+      - name: Install Android SDK
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;27.0.12077973"
       - name: Test and build
         run: |
           printf 'sdk.dir=%s\nndk.dir=%s/ndk/27.0.12077973\n' "$ANDROID_HOME" "$ANDROID_HOME" > local.properties
@@ -55,7 +73,7 @@ jobs:
       - uses: android-actions/setup-android@v3
         with:
           packages: platform-tools
-      - name: Install SDK
+      - name: Install Android SDK
         run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;27.0.12077973"
       - name: Configure release signing
         env:
@@ -80,18 +98,18 @@ jobs:
             echo "ANDROID_RELEASE_CERT_SHA256=$ANDROID_RELEASE_CERT_SHA256"
           } >> "$GITHUB_ENV"
           printf 'sdk.dir=%s\nndk.dir=%s/ndk/27.0.12077973\n' "$ANDROID_HOME" "$ANDROID_HOME" > local.properties
-      - name: Assemble release APK
+      - name: Assemble release APKs
         run: ./gradlew assembleRelease
       - name: Verify release APKs and permissions
         run: |
           set -euo pipefail
           mapfile -t APK_FILES < <(find app/build/outputs/apk/release -type f -name '*.apk' -print | sort)
-          if [[ ${#APK_FILES[@]} -eq 0 ]]; then
-            echo "No release APKs were produced." >&2
+          if [[ ${#APK_FILES[@]} -ne 2 ]]; then
+            echo "Expected one APK for each supported ARM ABI; found ${#APK_FILES[@]}." >&2
             exit 1
           fi
+          declare -A APK_ABIS=()
           for APK in "${APK_FILES[@]}"; do
-            echo "## $(basename "$APK")" >> "$GITHUB_STEP_SUMMARY"
             VERIFY_OUTPUT=$("$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$APK")
             printf '%s\n' "$VERIFY_OUTPUT"
             grep -Fq 'Verified using v2 scheme (APK Signature Scheme v2): true' <<< "$VERIFY_OUTPUT"
@@ -103,6 +121,24 @@ jobs:
               exit 1
             fi
             grep -Fq 'android.permission.POST_NOTIFICATIONS' <<< "$PERMISSIONS"
+            ABI=$("$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$APK" |
+              sed -n "s/^native-code: '\\([^']*\\)'.*/\\1/p")
+            case "$ABI" in
+              arm64-v8a|armeabi-v7a) ;;
+              *)
+                echo "Unexpected or missing ABI in $(basename "$APK"): $ABI" >&2
+                exit 1
+                ;;
+            esac
+            if [[ -n "${APK_ABIS[$ABI]:-}" ]]; then
+              echo "Multiple APKs were produced for ABI $ABI." >&2
+              exit 1
+            fi
+            APK_ABIS[$ABI]=1
             SIZE=$(stat -c '%s' "$APK")
-            printf -- '- Size: %s bytes (%s)\n' "$SIZE" "$(numfmt --to=iec "$SIZE")" >> "$GITHUB_STEP_SUMMARY"
+            printf -- '- %s: %s bytes (%s)\n' "$(basename "$APK")" "$SIZE" "$(numfmt --to=iec "$SIZE")" >> "$GITHUB_STEP_SUMMARY"
           done
+          if [[ -z "${APK_ABIS[arm64-v8a]:-}" || -z "${APK_ABIS[armeabi-v7a]:-}" ]]; then
+            echo "Release APKs must cover both arm64-v8a and armeabi-v7a." >&2
+            exit 1
+          fi
