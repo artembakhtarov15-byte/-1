@@ -25,9 +25,6 @@ android {
         versionCode = 26
         versionName = "0.3.15"
         buildConfigField("String", "RELEASE_CERT_SHA256", "\"$releaseCertificateSha256\"")
-        ndk {
-            abiFilters += listOf("armeabi-v7a", "arm64-v8a")
-        }
     }
 
     signingConfigs.create("release") {

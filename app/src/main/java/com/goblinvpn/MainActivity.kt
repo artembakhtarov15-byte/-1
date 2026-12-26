@@ -167,6 +167,7 @@ class MainActivity : AppCompatActivity() {
         if (result.resultCode == RESULT_OK) {
             startPreparedVpn()
         } else {
+            mainViewModel.setVpnStatus(false, "Отсоединён")
             Toast.makeText(this, "Разрешение VPN отклонено", Toast.LENGTH_SHORT).show()
         }
     }
@@ -1251,7 +1252,7 @@ class MainActivity : AppCompatActivity() {
                         val ip = body.lineSequence()
                             .firstOrNull { it.startsWith("ip=") }
                             ?.substringAfter("ip=")
-                        mainViewModel.setPing("VPN работает: $milliseconds мс${if (ip.isNullOrBlank()) "" else " · IP $ip"}")
+                        mainViewModel.setPing("Пинг: $milliseconds мс${if (ip.isNullOrBlank()) "" else " · IP: $ip"}")
                     },
                     onFailure = {
                         mainViewModel.setPing("VPN не даёт интернет · проверьте профиль")
@@ -1385,10 +1386,12 @@ class MainActivity : AppCompatActivity() {
     private fun requestVpnPermission() {
         val profile = selectedProfile()
         if (profile == null) {
+            mainViewModel.setVpnStatus(false, "Нет профиля для подключения")
             Toast.makeText(this, "Сначала добавьте VLESS-профиль", Toast.LENGTH_SHORT).show()
             return
         }
 
+        mainViewModel.setVpnStatus(false, "Подключение...")
         val permissionIntent = VpnService.prepare(this)
         if (permissionIntent != null) {
             vpnPermission.launch(permissionIntent)

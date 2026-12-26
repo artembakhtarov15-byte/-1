@@ -10,6 +10,10 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+internal const val SUBSCRIPTION_NEVER_EXPIRES = "never"
+// Provider sentinels and malformed millisecond timestamps must not become distant dates.
+private const val MAX_EXPIRY_EPOCH_SECONDS = 4_102_444_800L
+
 
 data class ServerItem(
     val id: String,
@@ -47,21 +51,30 @@ data class SubscriptionUsage(
 object SubscriptionParser {
     fun parseUserInfo(header: String?): SubscriptionUsage? {
         if (header.isNullOrBlank()) return null
-        val values = header.split(';').mapNotNull { entry ->
+        val rawValues = header.split(';').mapNotNull { entry ->
             val parts = entry.trim().split('=', limit = 2)
-            if (parts.size == 2) parts[0].trim().lowercase() to parts[1].trim().toLongOrNull() else null
+            if (parts.size == 2) parts[0].trim().lowercase() to parts[1].trim() else null
+        }.toMap()
+        val values = rawValues.mapNotNull { (key, value) ->
+            value.toLongOrNull()?.let { key to it }
         }.toMap()
         val upload = (values["upload"] ?: 0L).coerceAtLeast(0L)
         val download = (values["download"] ?: 0L).coerceAtLeast(0L)
         val used = if (Long.MAX_VALUE - upload < download) Long.MAX_VALUE else upload + download
         val total = values["total"]?.takeIf { it > 0L }
-        val expiry = values["expire"]?.takeIf { it > 0L }?.let { epochSeconds ->
-            runCatching {
-                SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
+        val expiry = rawValues["expire"]?.let { rawExpiry ->
+            val epochSeconds = rawExpiry.toLongOrNull()
+            val digits = rawExpiry.removePrefix("-").removePrefix("+")
+            val numericButOutOfRange = digits.isNotEmpty() && digits.all { it in '0'..'9' }
+            when {
+                epochSeconds == null && numericButOutOfRange -> SUBSCRIPTION_NEVER_EXPIRES
+                epochSeconds == null -> null
+                epochSeconds <= 0L || epochSeconds > MAX_EXPIRY_EPOCH_SECONDS -> SUBSCRIPTION_NEVER_EXPIRES
+                else -> SimpleDateFormat("dd.MM.yyyy", Locale.getDefault())
                     .format(Date(epochSeconds * 1000L))
-            }.getOrNull()
+            }
         }
-        if (values.keys.none { it in setOf("upload", "download", "total", "expire") }) return null
+        if (rawValues.keys.none { it in setOf("upload", "download", "total", "expire") }) return null
         return SubscriptionUsage(
             uploadBytes = upload,
             downloadBytes = download,

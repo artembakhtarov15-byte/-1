@@ -88,6 +88,11 @@ private val HomeDarkColors = darkColorScheme(
     error = Color(0xFFFF7474)
 )
 
+private enum class HomeActionIcon {
+    Clipboard,
+    QrCode
+}
+
 @Composable
 fun GoblinHomeTheme(content: @Composable () -> Unit) {
     MaterialTheme(colorScheme = HomeDarkColors, content = content)
@@ -127,8 +132,40 @@ fun HomeScreen(
     var importText by rememberSaveable { mutableStateOf("") }
     var connecting by rememberSaveable { mutableStateOf(false) }
 
-    LaunchedEffect(state.connected) {
-        if (state.connected) connecting = false
+    LaunchedEffect(state.connected, state.status) {
+        if (state.connected || state.status != "Отсоединён") connecting = false
+    }
+
+    val isConnecting = connecting || state.status == "Подключение..."
+    val pingLatency = pingLatency(state.ping)
+    val pingLatencyValue = if (pingLatency != null) {
+        stringResource(R.string.connection_latency_value, pingLatency)
+    } else {
+        null
+    }
+    val pingIp = pingIp(state.ping)
+    val pingMessage = pingMessage(state.ping)
+    val pingNotChecked = stringResource(R.string.connection_ping_not_checked)
+    val connectedLabel = stringResource(R.string.connection_connected)
+    val disconnectedLabel = stringResource(R.string.connection_disconnected)
+    val connectingLabel = stringResource(R.string.connection_connecting)
+    val connectedPing = pingLatencyValue
+        ?: stringResource(R.string.connection_ping_value, pingMessage ?: pingNotChecked)
+    val connectedIp = if (pingIp == null) null else stringResource(R.string.connection_ip_value, pingIp)
+    val disconnectedDetail = when {
+        pingLatencyValue != null -> stringResource(R.string.connection_ping_value, pingLatencyValue)
+        state.status != "Отсоединён" -> localizedConnectionStatus(state.status)
+        pingMessage != null -> stringResource(R.string.connection_ping_value, pingMessage)
+        else -> stringResource(R.string.connection_ping_value, pingNotChecked)
+    }
+    val connectionSummary = when {
+        isConnecting -> connectingLabel
+        state.connected -> listOfNotNull(
+            connectedLabel,
+            connectedPing,
+            connectedIp
+        ).joinToString(" · ")
+        else -> listOf(disconnectedLabel, disconnectedDetail).joinToString(" · ")
     }
 
     val colors = HomeDarkColors.copy(
@@ -180,7 +217,7 @@ fun HomeScreen(
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         CentralPowerButton(
                             connected = state.connected,
-                            connecting = connecting,
+                            connecting = isConnecting,
                             compact = compact,
                             onClick = {
                                 if (!state.connected) connecting = true
@@ -189,20 +226,14 @@ fun HomeScreen(
                         )
                         Spacer(modifier = Modifier.height(if (compact) 6.dp else 12.dp))
                         Text(
-                            text = localizedConnectionStatus(state.status),
+                            text = connectionSummary,
                             color = if (state.connected) Color(0xFF9AFF5A) else Color(0xFFEEF4EF),
                             fontWeight = FontWeight.Bold,
-                            fontSize = if (compact) 14.sp else 17.sp
+                            fontSize = if (compact) 14.sp else 17.sp,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
                         )
-                        if (!compact) {
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = state.ping,
-                                color = Color(0xFF9FB0A1),
-                                fontSize = 12.sp,
-                                textAlign = TextAlign.Center
-                            )
-                        }
                     }
                 }
 
@@ -242,13 +273,13 @@ fun HomeScreen(
                 ) {
                     BottomActionPill(
                         modifier = Modifier.weight(1f),
-                        icon = "▣",
+                        icon = HomeActionIcon.Clipboard,
                         label = stringResource(R.string.home_clipboard),
                         onClick = onClipboardImport
                     )
                     BottomActionPill(
                         modifier = Modifier.weight(1f),
-                        icon = "▦",
+                        icon = HomeActionIcon.QrCode,
                         label = stringResource(R.string.home_qr),
                         onClick = onScanQr
                     )
@@ -324,8 +355,8 @@ private fun CentralPowerButton(
     val diameter = if (compact) 188.dp else 214.dp
     val transition = rememberInfiniteTransition(label = "power-pulse")
     val pulse by transition.animateFloat(
-        initialValue = 0.94f,
-        targetValue = 1.05f,
+        initialValue = 0.985f,
+        targetValue = 1.015f,
         animationSpec = infiniteRepeatable(
             animation = tween(1100, easing = LinearEasing),
             repeatMode = RepeatMode.Reverse
@@ -377,6 +408,7 @@ private fun CentralPowerButton(
             Canvas(
                 modifier = Modifier
                     .size(56.dp)
+                    .scale(if (connected || connecting) pulse else 1f)
                     .semantics {
                         contentDescription = when {
                             connected -> "VPN подключён"
@@ -395,10 +427,10 @@ private fun CentralPowerButton(
                     lineTo(size.width * 0.12f, size.height * 0.19f)
                     close()
                 }
-                val iconColor = if (connected || connecting) {
-                    Color(0xFFB8E986)
-                } else {
-                    Color(0xFF07140B).copy(alpha = 0.85f)
+                val iconColor = when {
+                    connected -> Color(0xFFB8E986)
+                    connecting -> Color.White
+                    else -> Color(0xFF07140B).copy(alpha = 0.85f)
                 }
                 drawPath(
                     path = shield,
@@ -484,25 +516,26 @@ private fun ProfileCard(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Canvas(
-                    modifier = Modifier
-                        .size(24.dp)
-                        .rotate(if (subscriptionExpanded) 90f else 0f)
-                        .clickable(enabled = subscription != null) {
-                            subscription?.let { onToggleSubscription(it.id) }
-                        }
-                        .padding(end = 6.dp)
+                IconButton(
+                    onClick = { subscription?.let { onToggleSubscription(it.id) } },
+                    enabled = subscription != null
                 ) {
-                    val chevron = Path().apply {
-                        moveTo(size.width * 0.38f, size.height * 0.2f)
-                        lineTo(size.width * 0.68f, size.height * 0.5f)
-                        lineTo(size.width * 0.38f, size.height * 0.8f)
+                    Canvas(
+                        modifier = Modifier
+                            .size(20.dp)
+                            .rotate(if (subscriptionExpanded) 90f else 0f)
+                    ) {
+                        val chevron = Path().apply {
+                            moveTo(size.width * 0.38f, size.height * 0.2f)
+                            lineTo(size.width * 0.68f, size.height * 0.5f)
+                            lineTo(size.width * 0.38f, size.height * 0.8f)
+                        }
+                        drawPath(
+                            chevron,
+                            Color(0xFFBFD0C1),
+                            style = Stroke(2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                        )
                     }
-                    drawPath(
-                        chevron,
-                        Color(0xFFBFD0C1),
-                        style = Stroke(2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-                    )
                 }
                 Text("🔥", fontSize = 15.sp)
                 Spacer(modifier = Modifier.width(7.dp))
@@ -518,8 +551,8 @@ private fun ProfileCard(
                     if (!compact) {
                         Text(
                             text = subscription?.let { sub ->
-                                sub.servers.firstOrNull { it.id == sub.activeServerId }
-                                    ?.let { "Активен: ${it.host}:${it.port}" }
+                                activeServer
+                                    ?.let { "Активен: ${activeServerLabel(it)}" }
                                     ?: "${sub.servers.size} серверов"
                             } ?: profile?.let { "${it.host}:${it.port}" }
                                 ?: stringResource(R.string.profile_empty_message),
@@ -612,40 +645,73 @@ private fun ProfileCard(
                 Spacer(modifier = Modifier.height(8.dp))
                 androidx.compose.material3.HorizontalDivider(color = Color(0xFF263A2C))
                 Spacer(modifier = Modifier.height(8.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Surface(
-                        modifier = Modifier.size(24.dp),
-                        shape = CircleShape,
-                        color = Color(0xFF1E3024)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) { Text("i", color = Color(0xFFBFD0C1), fontSize = 11.sp) }
+                if (subscription == null) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Surface(
+                            modifier = Modifier.size(24.dp),
+                            shape = CircleShape,
+                            color = Color(0xFF1E3024)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text("i", color = Color(0xFFBFD0C1), fontSize = 11.sp)
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Сервер: ${profile?.host ?: "не выбран"}",
+                            modifier = Modifier.weight(1f),
+                            color = Color(0xFF9FB0A1),
+                            fontSize = 11.sp
+                        )
+                        Text("↗", color = Color(0xFF9AFF5A), fontSize = 16.sp)
                     }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "Сервер: ${profile?.host ?: "не выбран"}",
-                        modifier = Modifier.weight(1f),
-                        color = Color(0xFF9FB0A1),
-                        fontSize = 11.sp
-                    )
-                    Text("↗", color = Color(0xFF9AFF5A), fontSize = 16.sp)
                 }
                 val usedBytes = subscription?.trafficUsedBytes
                 val totalBytes = subscription?.trafficTotalBytes
                 if (usedBytes != null || subscription?.expiresAt != null) {
                     Spacer(modifier = Modifier.height(8.dp))
-                    val remaining = if (totalBytes != null && usedBytes != null) {
-                        "Остаток: ${formatTrafficBytes((totalBytes - usedBytes).coerceAtLeast(0L))} из ${formatTrafficBytes(totalBytes)}"
-                    } else {
-                        null
+                    if (usedBytes != null && totalBytes != null && totalBytes > 0L) {
+                        Text(
+                            text = formatTrafficUsage(usedBytes, totalBytes),
+                            color = Color(0xFF9FB0A1),
+                            fontSize = 11.sp
+                        )
+                        val progress = (usedBytes.toDouble() / totalBytes).coerceIn(0.0, 1.0).toFloat()
+                        Canvas(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(3.dp)
+                        ) {
+                            val radius = androidx.compose.ui.geometry.CornerRadius(size.height / 2f)
+                            drawRoundRect(
+                                color = Color(0xFF263A2C),
+                                cornerRadius = radius
+                            )
+                            drawRoundRect(
+                                color = Color(0xFF9AFF5A),
+                                size = androidx.compose.ui.geometry.Size(size.width * progress, size.height),
+                                cornerRadius = radius
+                            )
+                        }
+                    } else if (usedBytes != null) {
+                        Text(
+                            text = formatTrafficBytes(usedBytes),
+                            color = Color(0xFF9FB0A1),
+                            fontSize = 11.sp
+                        )
                     }
-                    Text(
-                        text = listOfNotNull(
-                            remaining,
-                            subscription.expiresAt?.let { "Истекает: $it" }
-                        ).joinToString(" · "),
-                        color = Color(0xFF9FB0A1),
-                        fontSize = 11.sp
-                    )
+                    subscription?.expiresAt?.let { expiry ->
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = if (expiry == SUBSCRIPTION_NEVER_EXPIRES) {
+                                stringResource(R.string.subscription_never_expires)
+                            } else {
+                                stringResource(R.string.subscription_expires, expiry)
+                            },
+                            color = Color(0xFF9FB0A1),
+                            fontSize = 11.sp
+                        )
+                    }
                 }
             }
 
@@ -895,6 +961,52 @@ private fun formatTrafficBytes(bytes: Long): String {
     else "%.1f %s".format(Locale.getDefault(), value, units[unitIndex])
 }
 
+private fun formatTrafficUsage(usedBytes: Long, totalBytes: Long): String {
+    val units = listOf("B", "KB", "MB", "GB", "TB")
+    var divisor = 1.0
+    var unitIndex = 0
+    while (totalBytes / divisor >= 1024 && unitIndex < units.lastIndex) {
+        divisor *= 1024
+        unitIndex++
+    }
+    fun amount(bytes: Long): String =
+        "%.1f".format(Locale.getDefault(), bytes.toDouble() / divisor)
+            .removeSuffix(".0")
+            .removeSuffix(",0")
+
+    return "${amount(usedBytes)} / ${amount(totalBytes)} ${units[unitIndex]}"
+}
+
+private fun activeServerLabel(server: ServerItem): String {
+    val name = server.name.takeIf {
+        it.isNotBlank() && it != server.host && it != "${server.host}:${server.port}"
+    }
+    val label = name ?: server.countryCode ?: server.host
+    return listOfNotNull(
+        server.flagEmoji?.takeIf { name != null },
+        label,
+        server.countryCode?.takeIf { name != null }
+    ).joinToString(" · ")
+}
+
+private fun pingLatency(ping: String): String? =
+    Regex("""(\d+(?:[.,]\d+)?)\s*(?:мс|ms)""", RegexOption.IGNORE_CASE)
+        .find(ping)
+        ?.groupValues
+        ?.getOrNull(1)
+
+private fun pingIp(ping: String): String? =
+    Regex("""\bIP\s*:?\s*([0-9a-fA-F:.]+)""", RegexOption.IGNORE_CASE)
+        .find(ping)
+        ?.groupValues
+        ?.getOrNull(1)
+
+private fun pingMessage(ping: String): String? =
+    ping.replace(Regex("""^(?:VPN работает|Пинг)\s*:\s*""", RegexOption.IGNORE_CASE), "")
+        .replace(Regex("""\s*[·|]\s*IP\s*:?.*$""", RegexOption.IGNORE_CASE), "")
+        .trim()
+        .takeIf(String::isNotBlank)
+
 @Composable
 private fun localizedConnectionStatus(status: String): String = when (status) {
     "Подключено" -> stringResource(R.string.connection_connected)
@@ -906,7 +1018,7 @@ private fun localizedConnectionStatus(status: String): String = when (status) {
 @Composable
 private fun BottomActionPill(
     modifier: Modifier,
-    icon: String,
+    icon: HomeActionIcon,
     label: String,
     onClick: () -> Unit
 ) {
@@ -924,7 +1036,82 @@ private fun BottomActionPill(
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(icon, color = Color(0xFFBFE5C6), fontSize = 16.sp)
+            Canvas(modifier = Modifier.size(20.dp)) {
+                val iconColor = Color(0xFFBFE5C6)
+                val stroke = Stroke(1.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                when (icon) {
+                    HomeActionIcon.Clipboard -> {
+                        val clipboard = Path().apply {
+                            moveTo(size.width * 0.28f, size.height * 0.2f)
+                            lineTo(size.width * 0.38f, size.height * 0.2f)
+                            lineTo(size.width * 0.42f, size.height * 0.08f)
+                            lineTo(size.width * 0.62f, size.height * 0.08f)
+                            lineTo(size.width * 0.66f, size.height * 0.2f)
+                            lineTo(size.width * 0.76f, size.height * 0.2f)
+                            lineTo(size.width * 0.76f, size.height * 0.9f)
+                            lineTo(size.width * 0.24f, size.height * 0.9f)
+                            lineTo(size.width * 0.24f, size.height * 0.2f)
+                            close()
+                        }
+                        drawPath(clipboard, iconColor, style = stroke)
+                        drawLine(
+                            iconColor,
+                            androidx.compose.ui.geometry.Offset(size.width * 0.36f, size.height * 0.48f),
+                            androidx.compose.ui.geometry.Offset(size.width * 0.64f, size.height * 0.48f),
+                            strokeWidth = stroke.width
+                        )
+                        drawLine(
+                            iconColor,
+                            androidx.compose.ui.geometry.Offset(size.width * 0.36f, size.height * 0.66f),
+                            androidx.compose.ui.geometry.Offset(size.width * 0.64f, size.height * 0.66f),
+                            strokeWidth = stroke.width
+                        )
+                    }
+                    HomeActionIcon.QrCode -> {
+                        val cell = size.minDimension / 14f
+                        val finderSize = cell * 7f
+                        val right = size.width - finderSize
+                        val bottom = size.height - finderSize
+                        listOf(
+                            androidx.compose.ui.geometry.Offset(0f, 0f),
+                            androidx.compose.ui.geometry.Offset(right, 0f),
+                            androidx.compose.ui.geometry.Offset(0f, bottom)
+                        ).forEach { origin ->
+                            val outer = Path().apply {
+                                moveTo(origin.x, origin.y)
+                                lineTo(origin.x + finderSize, origin.y)
+                                lineTo(origin.x + finderSize, origin.y + finderSize)
+                                lineTo(origin.x, origin.y + finderSize)
+                                close()
+                            }
+                            drawPath(outer, iconColor, style = stroke)
+                            val middle = Path().apply {
+                                moveTo(origin.x + cell, origin.y + cell)
+                                lineTo(origin.x + finderSize - cell, origin.y + cell)
+                                lineTo(origin.x + finderSize - cell, origin.y + finderSize - cell)
+                                lineTo(origin.x + cell, origin.y + finderSize - cell)
+                                close()
+                            }
+                            drawPath(middle, iconColor, style = stroke)
+                            drawRect(
+                                iconColor,
+                                topLeft = androidx.compose.ui.geometry.Offset(origin.x + cell * 2f, origin.y + cell * 2f),
+                                size = androidx.compose.ui.geometry.Size(cell * 3f, cell * 3f)
+                            )
+                        }
+                        drawRect(
+                            iconColor,
+                            topLeft = androidx.compose.ui.geometry.Offset(size.width * 0.57f, size.height * 0.58f),
+                            size = androidx.compose.ui.geometry.Size(cell, cell)
+                        )
+                        drawRect(
+                            iconColor,
+                            topLeft = androidx.compose.ui.geometry.Offset(size.width * 0.78f, size.height * 0.78f),
+                            size = androidx.compose.ui.geometry.Size(cell, cell)
+                        )
+                    }
+                }
+            }
             Spacer(modifier = Modifier.width(8.dp))
             Text(label, color = Color(0xFFF2F6F2), fontSize = 13.sp, fontWeight = FontWeight.Medium)
         }

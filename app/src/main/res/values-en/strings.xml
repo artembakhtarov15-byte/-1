@@ -77,7 +77,7 @@
     <string name="about_check_updates">Check for updates</string>
     <string name="action_open">Open</string>
     <string name="home_clipboard">From clipboard</string>
-    <string name="home_qr">QR image</string>
+    <string name="home_qr">QR code</string>
     <string name="update_available">Update available</string>
     <string name="update_ready">Goblin VPN %1$s is ready to install.</string>
     <string name="update_checksum_error">SHA-256 checksum is unavailable. Installation is disabled to protect the app.</string>
@@ -104,8 +104,14 @@
     <string name="profile_scan_qr">Choose QR code image</string>
     <string name="profile_import">Import</string>
     <string name="connection_connected">Connected</string>
-    <string name="connection_disconnected">Disconnected</string>
+    <string name="connection_disconnected">Not connected</string>
     <string name="connection_connecting">Connecting…</string>
+    <string name="connection_ping_value">Ping: %1$s</string>
+    <string name="connection_ping_not_checked">not checked</string>
+    <string name="connection_latency_value">%1$s ms</string>
+    <string name="connection_ip_value">IP: %1$s</string>
+    <string name="subscription_never_expires">Never expires</string>
+    <string name="subscription_expires">Expires: %1$s</string>
     <string name="language_partial_translation">Some screens are not translated yet and will appear in Russian.</string>
     <string name="language_title">Language</string>
     <string name="language_section">APP LANGUAGE</string>

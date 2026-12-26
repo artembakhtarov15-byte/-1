@@ -139,6 +139,24 @@ class VlessProfileTest {
         assertEquals(3072L, usage.usedBytes)
         assertEquals(8192L, usage.totalBytes)
         assertNotNull(usage.expiresAt)
+        assertTrue(usage.expiresAt!!.matches(Regex("""\d{2}\.\d{2}\.\d{4}""")))
+    }
+
+    @Test
+    fun treatsNonPositiveAndUnreasonablyLargeSubscriptionExpiryAsNever() {
+        listOf(
+            "expire=0",
+            "expire=-1",
+            "expire=9999999999",
+            "expire=9223372036854775807",
+            "expire=999999999999999999999999999"
+        )
+            .forEach { header ->
+                assertEquals(
+                    SUBSCRIPTION_NEVER_EXPIRES,
+                    SubscriptionParser.parseUserInfo(header)?.expiresAt
+                )
+            }
     }
 
     @Test
