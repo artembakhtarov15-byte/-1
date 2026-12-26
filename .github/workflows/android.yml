@@ -37,3 +37,72 @@ jobs:
           printf 'sdk.dir=%s\nndk.dir=%s/ndk/27.0.12077973\n' "$ANDROID_HOME" "$ANDROID_HOME" > local.properties
           chmod +x gradlew
           ./gradlew testDebugUnitTest lintDebug assembleDebug
+
+  release-validation:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - name: Install SDK
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;27.0.12077973"
+      - name: Configure release signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          ANDROID_RELEASE_CERT_SHA256: ${{ secrets.ANDROID_RELEASE_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$KEYSTORE_BASE64" || -z "$KEYSTORE_PASSWORD" || -z "$KEY_ALIAS" || -z "$KEY_PASSWORD" ]]; then
+            echo "Configure KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, and KEY_PASSWORD repository secrets." >&2
+            exit 1
+          fi
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.jks"
+          keytool -list -keystore "$RUNNER_TEMP/release.jks" -storepass:env KEYSTORE_PASSWORD -alias "$KEY_ALIAS" >/dev/null
+          {
+            echo "ANDROID_RELEASE_KEYSTORE=$RUNNER_TEMP/release.jks"
+            echo "ANDROID_RELEASE_STORE_PASSWORD=$KEYSTORE_PASSWORD"
+            echo "ANDROID_RELEASE_KEY_ALIAS=$KEY_ALIAS"
+            echo "ANDROID_RELEASE_KEY_PASSWORD=$KEY_PASSWORD"
+            echo "ANDROID_RELEASE_CERT_SHA256=$ANDROID_RELEASE_CERT_SHA256"
+          } >> "$GITHUB_ENV"
+          printf 'sdk.dir=%s\nndk.dir=%s/ndk/27.0.12077973\n' "$ANDROID_HOME" "$ANDROID_HOME" > local.properties
+      - name: Assemble release APK
+        run: ./gradlew assembleRelease
+      - name: Verify release APKs and permissions
+        run: |
+          set -euo pipefail
+          mapfile -t APK_FILES < <(find app/build/outputs/apk/release -type f -name '*.apk' -print | sort)
+          if [[ ${#APK_FILES[@]} -eq 0 ]]; then
+            echo "No release APKs were produced." >&2
+            exit 1
+          fi
+          for APK in "${APK_FILES[@]}"; do
+            echo "## $(basename "$APK")" >> "$GITHUB_STEP_SUMMARY"
+            VERIFY_OUTPUT=$("$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$APK")
+            printf '%s\n' "$VERIFY_OUTPUT"
+            grep -Fq 'Verified using v2 scheme (APK Signature Scheme v2): true' <<< "$VERIFY_OUTPUT"
+            grep -Fq 'Verified using v3 scheme (APK Signature Scheme v3): true' <<< "$VERIFY_OUTPUT"
+            grep -Fq 'Signer #1 certificate DN: CN=Goblin VPN' <<< "$VERIFY_OUTPUT"
+            PERMISSIONS=$("$ANDROID_HOME/build-tools/36.0.0/aapt" dump permissions "$APK")
+            if grep -Fq 'android.permission.CAMERA' <<< "$PERMISSIONS"; then
+              echo "Camera permission must not be present in the release APK." >&2
+              exit 1
+            fi
+            grep -Fq 'android.permission.POST_NOTIFICATIONS' <<< "$PERMISSIONS"
+            SIZE=$(stat -c '%s' "$APK")
+            printf -- '- Size: %s bytes (%s)\n' "$SIZE" "$(numfmt --to=iec "$SIZE")" >> "$GITHUB_STEP_SUMMARY"
+          done

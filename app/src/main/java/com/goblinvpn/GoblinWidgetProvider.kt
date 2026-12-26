@@ -3,6 +3,7 @@ package com.goblinvpn
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.widget.RemoteViews
@@ -11,7 +12,8 @@ class GoblinWidgetProvider : AppWidgetProvider() {
     override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
         appWidgetIds.forEach { id ->
             val views = RemoteViews(context.packageName, R.layout.goblin_widget)
-            val intent = Intent(context, GoblinWidgetProvider::class.java).setAction(ACTION_TOGGLE)
+            val intent = Intent(context, GoblinWidgetToggleReceiver::class.java)
+                .setAction(GoblinWidgetToggleReceiver.ACTION_TOGGLE)
             val pending = PendingIntent.getBroadcast(
                 context,
                 id,
@@ -25,9 +27,10 @@ class GoblinWidgetProvider : AppWidgetProvider() {
             appWidgetManager.updateAppWidget(id, views)
         }
     }
+}
 
+class GoblinWidgetToggleReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        super.onReceive(context, intent)
         if (intent.action != ACTION_TOGGLE) return
         if (XrayEngine.isRunning) {
             context.startService(Intent(context, GoblinVpnService::class.java).setAction(GoblinVpnService.ACTION_STOP))

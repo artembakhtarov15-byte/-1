@@ -16,8 +16,6 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.activity.result.contract.ActivityResultContracts
-import com.journeyapps.barcodescanner.ScanContract
-import com.journeyapps.barcodescanner.ScanOptions
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.RGBLuminanceSource
 import com.google.zxing.common.HybridBinarizer
@@ -173,37 +171,45 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private val qrScanner = registerForActivityResult(ScanContract()) { result ->
-        val value = result.contents
-        if (!value.isNullOrBlank()) {
-            importProfile(value)
-        }
-    }
-
-    private val qrFilePicker = registerForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
-    ) { uri ->
+    private val qrImagePicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@registerForActivityResult
         try {
-            val bitmap = contentResolver.openInputStream(uri)?.use(BitmapFactory::decodeStream)
-            if (bitmap == null) {
-                Toast.makeText(this, "Не удалось прочитать изображение", Toast.LENGTH_LONG).show()
-                return@registerForActivityResult
-            }
-            val pixels = IntArray(bitmap.width * bitmap.height)
-            bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
-            val source = RGBLuminanceSource(bitmap.width, bitmap.height, pixels)
-            val result = runCatching {
-                MultiFormatReader().decode(BinaryBitmap(HybridBinarizer(source)))
-            }.getOrNull()
-            bitmap.recycle()
-            if (result?.text.isNullOrBlank()) {
+            val value = decodeQrImage(uri)
+            if (value.isNullOrBlank()) {
                 Toast.makeText(this, "QR-код не найден на изображении", Toast.LENGTH_LONG).show()
             } else {
-                importProfile(result.text)
+                importProfile(value)
             }
         } catch (_: Exception) {
             Toast.makeText(this, "Не удалось распознать QR-код", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun decodeQrImage(uri: Uri): String? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        contentResolver.openInputStream(uri)?.use {
+            BitmapFactory.decodeStream(it, null, bounds)
+        } ?: return null
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+        var sampleSize = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / sampleSize > 2048) {
+            sampleSize *= 2
+        }
+        val options = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+        val bitmap = contentResolver.openInputStream(uri)?.use {
+            BitmapFactory.decodeStream(it, null, options)
+        } ?: return null
+
+        return try {
+            val pixels = IntArray(bitmap.width * bitmap.height)
+            bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+            val source = RGBLuminanceSource(bitmap.width, bitmap.height, pixels)
+            MultiFormatReader()
+                .decode(BinaryBitmap(HybridBinarizer(source)))
+                .text
+        } finally {
+            bitmap.recycle()
         }
     }
 
@@ -225,14 +231,7 @@ class MainActivity : AppCompatActivity() {
                             if (XrayEngine.isRunning) stopVpn() else requestVpnPermission()
                         },
                         onClipboardImport = ::importFromClipboard,
-                        onScanQr = {
-                            qrScanner.launch(
-                                ScanOptions()
-                                    .setPrompt("Наведите камеру на QR-код VLESS")
-                                    .setBeepEnabled(true)
-                                    .setOrientationLocked(true)
-                            )
-                        },
+                        onScanQr = { qrImagePicker.launch(arrayOf("image/*")) },
                         onPing = ::checkVpnPing,
                         onPingAll = ::checkAllSubscriptionServers,
                         onRefreshSubscription = ::refreshSavedSubscription,

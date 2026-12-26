@@ -31,6 +31,8 @@ android {
     }
 
     signingConfigs.create("release") {
+        enableV2Signing = true
+        enableV3Signing = true
         if (!releaseStore.isNullOrBlank()) {
             storeFile = file(releaseStore)
             storePassword = System.getenv("ANDROID_RELEASE_STORE_PASSWORD")
@@ -91,7 +93,7 @@ dependencies {
     implementation("androidx.security:security-crypto:1.1.0")
     implementation("androidx.appcompat:appcompat:1.7.1")
     implementation("com.google.android.material:material:1.13.0")
-    implementation("com.journeyapps:zxing-android-embedded:4.3.0")
+    implementation("com.google.zxing:core:3.4.1")
     implementation("com.google.code.gson:gson:2.13.2")
     implementation("com.squareup.okhttp3:okhttp:5.1.0")
     implementation("androidx.work:work-runtime-ktx:2.10.5")

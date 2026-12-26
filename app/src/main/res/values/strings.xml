@@ -77,7 +77,7 @@
     <string name="about_check_updates">Проверить обновления</string>
     <string name="action_open">Открыть</string>
     <string name="home_clipboard">Из буфера</string>
-    <string name="home_qr">QR-код</string>
+    <string name="home_qr">QR из изображения</string>
     <string name="update_available">Доступна новая версия</string>
     <string name="update_ready">Goblin VPN %1$s готова к установке.</string>
     <string name="update_checksum_error">Checksum SHA-256 недоступен. Установка отключена для защиты приложения.</string>
@@ -101,7 +101,7 @@
     <string name="app_lock_disable">Отключить</string>
     <string name="profile_add_title">Добавить профиль</string>
     <string name="profile_add_input">URL, base64 или ссылка</string>
-    <string name="profile_scan_qr">Сканировать QR-код</string>
+    <string name="profile_scan_qr">Выбрать изображение QR-кода</string>
     <string name="profile_import">Импортировать</string>
     <string name="connection_connected">Подключено</string>
     <string name="connection_disconnected">Отсоединён</string>
