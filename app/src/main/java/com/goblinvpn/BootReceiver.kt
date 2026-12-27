@@ -17,7 +17,7 @@ class BootReceiver : BroadcastReceiver() {
         if (VpnService.prepare(context) != null) return
         val profileUri = prefs.getString("selected_profile_uri", "") ?: ""
         if (profileUri.isBlank()) return
-        context.startService(
+        context.startForegroundService(
             Intent(context, GoblinVpnService::class.java)
                 .putExtra(GoblinVpnService.EXTRA_PROFILE, profileUri)
         )
