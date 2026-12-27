@@ -1,10 +1,8 @@
 # Changelog
 
-## 0.3.15
+## 0.3.16
 
-- Add the React + TypeScript web client for profile management, Xray Core JSON generation, encrypted backups, themes, and RU/EN localization.
-- Keep the Android VPN client and add image-based QR import, stricter network/exported-component settings, ARM-only APK splits, and v2/v3 release signature verification.
-- Publish separate ARM Android APKs and the web client archive from the same release.
+- Version bump with a new Android version code; no functional changes since 0.3.16.
 
 ## 0.3.14
 
