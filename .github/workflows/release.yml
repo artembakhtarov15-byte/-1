@@ -174,5 +174,6 @@ jobs:
       - name: Publish draft release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: artembakhtarov15-byte/-1
           RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
         run: gh release edit "$RELEASE_TAG" --draft=false --latest
