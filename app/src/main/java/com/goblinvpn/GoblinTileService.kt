@@ -34,7 +34,7 @@ class GoblinTileService : TileService() {
                 .getString("selected_profile_uri", "")
                 .orEmpty()
             if (profile.isNotBlank()) {
-                sstartForegroundService
+                startForegroundService(
                     Intent(this, GoblinVpnService::class.java)
                         .putExtra(GoblinVpnService.EXTRA_PROFILE, profile)
                 )
