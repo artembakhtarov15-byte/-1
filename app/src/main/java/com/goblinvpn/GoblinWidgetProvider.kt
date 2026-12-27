@@ -39,7 +39,7 @@ class GoblinWidgetToggleReceiver : BroadcastReceiver() {
                 .getString("selected_profile_uri", "")
                 .orEmpty()
             if (profile.isNotBlank()) {
-                context.startService(
+                context.startForegroundService(
                     Intent(context, GoblinVpnService::class.java)
                         .putExtra(GoblinVpnService.EXTRA_PROFILE, profile)
                 )
