@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.net.VpnService
+import android.os.Build
 
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -17,9 +18,12 @@ class BootReceiver : BroadcastReceiver() {
         if (VpnService.prepare(context) != null) return
         val profileUri = prefs.getString("selected_profile_uri", "") ?: ""
         if (profileUri.isBlank()) return
-        context.startService(
-            Intent(context, GoblinVpnService::class.java)
-                .putExtra(GoblinVpnService.EXTRA_PROFILE, profileUri)
-        )
+        val serviceIntent = Intent(context, GoblinVpnService::class.java)
+            .putExtra(GoblinVpnService.EXTRA_PROFILE, profileUri)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            context.startForegroundService(serviceIntent)
+        } else {
+            context.startService(serviceIntent)
+        }
     }
 }

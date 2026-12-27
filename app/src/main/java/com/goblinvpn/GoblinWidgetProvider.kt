@@ -6,6 +6,7 @@ import android.appwidget.AppWidgetProvider
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.widget.RemoteViews
 
 class GoblinWidgetProvider : AppWidgetProvider() {
@@ -39,10 +40,13 @@ class GoblinWidgetToggleReceiver : BroadcastReceiver() {
                 .getString("selected_profile_uri", "")
                 .orEmpty()
             if (profile.isNotBlank()) {
-                context.startService(
-                    Intent(context, GoblinVpnService::class.java)
-                        .putExtra(GoblinVpnService.EXTRA_PROFILE, profile)
-                )
+                val serviceIntent = Intent(context, GoblinVpnService::class.java)
+                    .putExtra(GoblinVpnService.EXTRA_PROFILE, profile)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(serviceIntent)
+                } else {
+                    context.startService(serviceIntent)
+                }
             }
         }
     }
