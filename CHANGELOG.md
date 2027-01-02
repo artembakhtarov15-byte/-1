@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0
+
+- Show live upload and download totals from native TUN byte counters instead of packet counts.
+- Record per-day traffic history during VPN sessions and save the final counter values on disconnect.
+- Synchronize Android and web app version metadata for the release.
+
 ## 0.3.16
 
 - Version bump with a new Android version code; no functional changes since 0.3.15.

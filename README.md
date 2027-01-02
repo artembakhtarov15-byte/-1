@@ -1,5 +1,11 @@
 # Goblin VPN
 
+## What's new in 0.4.0
+
+- Show live upload and download totals from the TUN tunnel byte counters.
+- Record traffic history and retain the final sample when a VPN session ends.
+- Keep Android update metadata in sync with the web app and release.
+
 Goblin VPN provides an Android VPN client and a browser-based profile manager. Both are clients for user-provided proxy configurations; this project does not sell, operate, or provide VPN/proxy servers.
 
 The Android app uses Android's VPN/TUN interface and Xray Core. The web client can import and manage profiles and generate Xray Core JSON, but browsers cannot create an OS-level VPN tunnel; its connection screen is a local simulation.

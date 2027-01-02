@@ -63,7 +63,7 @@ import type {
   VlessProfile,
 } from './lib/types';
 
-const APP_VERSION = '0.3.16';
+const APP_VERSION = '0.4.0';
 
 function applyDocumentTheme(settings: SettingsUiState) {
   const root = document.documentElement;

@@ -22,8 +22,8 @@ android {
         applicationId = "com.goblinvpn"
         minSdk = 24
         targetSdk = 36
-        versionCode =  27
-        versionName = "0.3.16"
+        versionCode = 30
+        versionName = "0.4.0"
         buildConfigField("String", "RELEASE_CERT_SHA256", "\"$releaseCertificateSha256\"")
     }
 

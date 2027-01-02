@@ -120,8 +120,9 @@ class MainActivity : AppCompatActivity() {
     private val trafficTask = object : Runnable {
         override fun run() {
             if (XrayEngine.isRunning) {
-                val stats = XrayEngine.trafficStats()
-                val trafficText = if (stats.isBlank()) "Трафик: обновляется..." else "Трафик: $stats"
+                val stats = Tun2SocksManager.stats()
+                val trafficText =
+                    "Трафик: ↑ ${formatBytes(stats.uploadBytes)} · ↓ ${formatBytes(stats.downloadBytes)}"
                 val memoryEnabled = getSharedPreferences("goblin_app", MODE_PRIVATE)
                     .getBoolean("memory_monitoring", false)
                 val memoryText = if (memoryEnabled) {

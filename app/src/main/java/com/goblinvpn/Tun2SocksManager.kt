@@ -68,11 +68,13 @@ object Tun2SocksManager {
         started = false
     }
 
-    fun stats(): Pair<Long, Long> = try {
-        val values = TProxyService.TProxyGetStats()
-        if (values.size >= 2) Pair(values[0], values[1]) else Pair(0L, 0L)
-    } catch (_: Exception) {
-        Pair(0L, 0L)
+    fun stats(): TunnelTrafficStats {
+        if (!nativeLoaded || !started) return TunnelTrafficStats.ZERO
+        return try {
+            TunnelTrafficStats.fromNativeCounters(TProxyService.TProxyGetStats())
+        } catch (_: Exception) {
+            TunnelTrafficStats.ZERO
+        }
     }
 
     private fun String.toYamlString(): String = replace("'", "''")

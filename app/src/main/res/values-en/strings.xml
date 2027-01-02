@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Goblin VPN</string>
-    <string name="app_version">v0.3.12</string>
+    <string name="app_version">v0.4.0</string>
     <string name="profile_empty_title">No profiles</string>
     <string name="profile_empty_message">Add a server from the clipboard, a QR code, or a subscription link.</string>
     <string name="add_subscription_link">Paste subscription link</string>

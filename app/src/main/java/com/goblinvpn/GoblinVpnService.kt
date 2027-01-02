@@ -34,12 +34,20 @@ class GoblinVpnService : VpnService() {
     private var activeProfileName = "Goblin VPN"
     private var sessionStartedAt = 0L
     private val notificationHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var previousTrafficStats = TunnelTrafficStats.ZERO
     private val notificationRefresh = object : Runnable {
         override fun run() {
             if (tunnelStarted) {
                 updateForegroundNotification(activeProfileName, connected = true)
                 notificationHandler.postDelayed(this, 10_000)
             }
+        }
+    }
+    private val trafficSampler = object : Runnable {
+        override fun run() {
+            if (!tunnelStarted) return
+            recordTrafficSample()
+            notificationHandler.postDelayed(this, TRAFFIC_SAMPLE_INTERVAL_MS)
         }
     }
     private lateinit var sessionHistory: SessionHistory
@@ -270,6 +278,9 @@ class GoblinVpnService : VpnService() {
                 )
             ) {
                 tunnelStarted = true
+                previousTrafficStats = Tun2SocksManager.stats()
+                notificationHandler.removeCallbacks(trafficSampler)
+                notificationHandler.postDelayed(trafficSampler, TRAFFIC_SAMPLE_INTERVAL_MS)
                 sessionStartedAt = System.currentTimeMillis()
                 sessionHistory.start(profile.name)
                 updateForegroundNotification(profile.name, connected = true)
@@ -287,6 +298,8 @@ class GoblinVpnService : VpnService() {
     private fun stop(disableReconnect: Boolean = true) {
         if (disableReconnect) reconnectionNeeded = false
         notificationHandler.removeCallbacks(notificationRefresh)
+        notificationHandler.removeCallbacks(trafficSampler)
+        if (tunnelStarted) recordTrafficSample()
         if (::sessionHistory.isInitialized && tunnelStarted) {
             sessionHistory.stop("Отсоединено")
         }
@@ -304,6 +317,13 @@ class GoblinVpnService : VpnService() {
         runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
         broadcastStatus(false, "Отсоединён")
         stopSelf()
+    }
+
+    private fun recordTrafficSample() {
+        val current = Tun2SocksManager.stats()
+        val delta = current.deltaSince(previousTrafficStats)
+        TrafficHistory(applicationContext).record(delta.uploadBytes, delta.downloadBytes)
+        previousTrafficStats = current
     }
 
     private fun startForegroundNotification(profileName: String, connected: Boolean) {
@@ -398,5 +418,6 @@ class GoblinVpnService : VpnService() {
         const val EXTRA_STATUS = "status"
         private const val NOTIFICATION_ID = 1
         private const val NOTIFICATION_CHANNEL = "goblin_vpn_tunnel"
+        private const val TRAFFIC_SAMPLE_INTERVAL_MS = 5_000L
     }
 }
